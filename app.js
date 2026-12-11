@@ -72,6 +72,11 @@
   const App = {
     async init() {
       await window.GranthalayDB.init();
+      const prefs = window.GranthalayDB.getPrefsSync();
+      if (window.ReadingTools) {
+        window.ReadingTools.applyAccentTheme(prefs.accentTheme || 'indigo');
+        await window.ReadingTools.loadAllCustomFonts();
+      }
       const seeded = await window.GranthalayDB.getMeta('sample_seeded_v1');
       const existing = await window.GranthalayDB.getAllBooksMeta();
       if (!seeded && existing.length === 0) {
@@ -101,6 +106,20 @@
         });
       }
       const backupInput = $('input-import-backup');
+      const fontInput = $('input-import-font');
+      if (fontInput) {
+        fontInput.addEventListener('change', async (e) => {
+          const f = e.target.files?.[0];
+          fontInput.value = '';
+          if (!f || !window.ReadingTools) return;
+          await window.ReadingTools.importFontFile(f);
+          if ($('view-settings') && !$('view-settings').classList.contains('hidden')) {
+            this.renderSettings();
+          } else if ($('bottom-sheet') && !$('bottom-sheet').classList.contains('hidden')) {
+            window.GranthalayReader.openAppearanceSheet('font');
+          }
+        });
+      }
       if (backupInput) {
         backupInput.addEventListener('change', async (e) => {
           const f = e.target.files?.[0];
@@ -159,6 +178,7 @@
     // --- Library / Bookshelf ---
     async renderLibrary() {
       _books = await window.GranthalayDB.getAllBooksMeta();
+      if (window.ReadingTools) window.ReadingTools.renderLibraryGoalWidget();
       const grid = $('library-grid');
       const statsEl = $('library-stats');
       if (!grid) return;
@@ -237,6 +257,35 @@
       this.renderLibrary();
     },
 
+    async reparsePdfBook(bookId) {
+      this.closeSheet();
+      const book = await window.GranthalayDB.getBook(bookId);
+      if (!book || !book.pdfData) {
+        this.toast('या PDF चा मूळ डेटा उपलब्ध नाही — कृपया फाईल पुन्हा जोडा.');
+        return;
+      }
+      const loader = $('import-loader');
+      const loaderTxt = $('import-loader-text');
+      if (loader) loader.classList.remove('hidden');
+      try {
+        const res = await window.BookParser.reparsePdfBuffer(book.pdfData, (st) => {
+          if (loaderTxt) loaderTxt.textContent = st;
+        });
+        book.chapters = res.chapters;
+        book.totalPages = res.totalPages;
+        book.isScannedPdf = res.isScannedPdf;
+        book.parserVersion = res.parserVersion;
+        if (res.cover && !book.cover) book.cover = res.cover;
+        await window.GranthalayDB.saveBook(book);
+        if (loader) loader.classList.add('hidden');
+        this.toast('✓ PDF मधील टेबल, परिच्छेद आणि फोटो यशस्वीरीत्या अपडेट झाले!');
+        await this.renderLibrary();
+      } catch (err) {
+        if (loader) loader.classList.add('hidden');
+        this.toast('❌ ' + (err.message || 'PDF अपडेट करताना त्रुटी आली.'), 3800);
+      }
+    },
+
     onLibSearch(val) {
       _libQuery = val || '';
       this.renderLibrary();
@@ -253,6 +302,7 @@
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
           <button type="button" class="btn btn-primary btn-block" onclick="GranthalayApp.closeSheet();GranthalayReader.openBook('${b.id}')">📖 पुस्तक उघडा</button>
+          ${b.format === 'pdf' ? `<button type="button" class="btn btn-secondary btn-block" onclick="GranthalayApp.reparsePdfBook('${b.id}')">🔄 PDF टेबल व फोटो पुन्हा वाचा</button>` : ''}
           <button type="button" class="btn btn-danger btn-block" onclick="GranthalayApp.deleteBookConfirm('${b.id}')">🗑 लायब्ररीतून काढून टाका</button>
         </div>
       `);
@@ -434,12 +484,171 @@
       this.toast('सर्व नोट्स एक्सपोर्ट झाल्या!');
     },
 
-    // --- Settings View ---
+    // --- Settings View (v2.0 MD3: Accent Colors, Reading Comfort, Fonts, Analytics, Translation & Backup) ---
     async renderSettings() {
       const p = await window.GranthalayDB.getPrefs();
       const body = $('settings-body');
       if (!body) return;
+
+      const sndOn = p.flipSound !== false;
+      const vibOn = p.flipVibrate !== false;
+      const brSwipeOn = p.brightnessSwipe !== false;
+      const sndVolPct = Math.round((typeof p.flipSoundVol === 'number' ? p.flipSoundVol : 0.35) * 100);
+      const customFonts = (window.ReadingTools && window.ReadingTools.getCustomFonts()) || [];
+      const palettes = (window.ReadingTools && window.ReadingTools.ACCENT_PALETTES) || {};
+
       body.innerHTML = `
+        <div class="set-card">
+          <div class="set-title">अ‍ॅप रंगछटा व डॅशबोर्ड (Material Design 3)</div>
+          <div class="sheet-sec-lbl">अ‍ॅक्सेंट रंग (Accent Color)</div>
+          <div class="accent-swatches">
+            ${Object.keys(palettes).map((k) => {
+              const pal = palettes[k];
+              const act = (p.accentTheme || 'indigo') === k;
+              return `<button type="button" class="accent-dot-btn ${act ? 'active' : ''}" onclick="GranthalayApp.setAccentTheme('${k}')">
+                <span class="accent-dot" style="background:${pal.solid}"></span>
+                <span>${pal.name}</span>
+              </button>`;
+            }).join('')}
+          </div>
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <button type="button" class="btn btn-primary btn-sm" style="flex:1" onclick="ReadingTools.openAnalyticsDashboard()">📊 वाचन आकडेवारी व ध्येय</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="ReadingTools.exportStatsCsv()">⬇ Stats CSV</button>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="set-title">वाचन थीम, कागदी पोत व पान फ्लिप</div>
+
+          <div class="sheet-sec-lbl">थीम (Reading Theme)</div>
+          <div class="theme-swatches five">
+            <button type="button" class="theme-swatch sw-amoled ${p.theme === 'amoled' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('theme','amoled')">AMOLED</button>
+            <button type="button" class="theme-swatch sw-light ${p.theme === 'light' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('theme','light')">पांढरा</button>
+            <button type="button" class="theme-swatch sw-sepia ${p.theme === 'sepia' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('theme','sepia')">सेपिया</button>
+            <button type="button" class="theme-swatch sw-warm ${p.theme === 'warm' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('theme','warm')">वॉर्म</button>
+            <button type="button" class="theme-swatch sw-custom ${p.theme === 'custom' ? 'active' : ''}" style="background:${esc(p.customBg || '#12161f')};color:${esc(p.customText || '#eaeef5')}" onclick="GranthalayApp.updateSettingPref('theme','custom')">कस्टम</button>
+          </div>
+
+          ${p.theme === 'custom' ? `
+            <div class="color-pair-row">
+              <label class="color-pick-box"><span>पार्श्वभूमी रंग</span><input type="color" value="${esc(p.customBg || '#12161f')}" oninput="GranthalayApp.updateSettingPref('customBg', this.value, true)" /></label>
+              <label class="color-pick-box"><span>अक्षर रंग</span><input type="color" value="${esc(p.customText || '#eaeef5')}" oninput="GranthalayApp.updateSettingPref('customText', this.value, true)" /></label>
+            </div>
+          ` : ''}
+
+          <div class="sheet-sec-lbl">कागदाचा पोत (Paper Texture)</div>
+          <div class="seg-row four">
+            <button type="button" class="seg-btn ${(p.paperTexture || 'none') === 'none' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('paperTexture','none')">साधा</button>
+            <button type="button" class="seg-btn ${p.paperTexture === 'paper' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('paperTexture','paper')">कागद</button>
+            <button type="button" class="seg-btn ${p.paperTexture === 'parchment' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('paperTexture','parchment')">जुना कागद</button>
+            <button type="button" class="seg-btn ${p.paperTexture === 'linen' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('paperTexture','linen')">लिनन</button>
+          </div>
+
+          <div class="sheet-sec-lbl">पान उलटण्याची पद्धत (Page Flip)</div>
+          <div class="seg-row">
+            <button type="button" class="seg-btn ${p.pageMode === 'flip' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('pageMode','flip')">📖 3D कर्ल</button>
+            <button type="button" class="seg-btn ${p.pageMode === 'slide' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('pageMode','slide')">↔ स्लाइड</button>
+            <button type="button" class="seg-btn ${p.pageMode === 'scroll' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('pageMode','scroll')">↕ स्क्रोल</button>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div>
+              <div class="st-title">पान उलटण्याचा सौम्य आवाज</div>
+              <div class="st-sub">कागद पलटल्यासारखा हलका आवाज</div>
+            </div>
+            <button type="button" class="switch ${sndOn ? 'on' : ''}" onclick="GranthalayApp.updateSettingPref('flipSound', ${!sndOn})"></button>
+          </div>
+
+          ${sndOn ? `
+            <div class="sheet-sec-lbl" style="display:flex;justify-content:space-between;align-items:center">
+              <span>आवाजाची पातळी: <strong id="set-lbl-sv">${sndVolPct}%</strong></span>
+              <button type="button" class="chip-mini" onclick="PageCurl && PageCurl.playSoftPageSound(1.0)">🔊 तपासा</button>
+            </div>
+            <div class="slider-row">
+              <span>कमी</span>
+              <input type="range" min="10" max="100" step="5" value="${sndVolPct}" oninput="document.getElementById('set-lbl-sv').textContent=this.value+'%';GranthalayApp.updateSettingPref('flipSoundVol',Number(this.value)/100,true)" onchange="PageCurl && PageCurl.playSoftPageSound(1.0)" />
+              <span>जास्त</span>
+            </div>
+          ` : ''}
+
+          <div class="sheet-toggle-row">
+            <div>
+              <div class="st-title">पान उलटताना हलके व्हायब्रेशन</div>
+              <div class="st-sub">हाताला पानाचा सौम्य स्पर्श जाणवेल</div>
+            </div>
+            <button type="button" class="switch ${vibOn ? 'on' : ''}" onclick="GranthalayApp.toggleSettingVibrate(${!vibOn})"></button>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="set-title">अक्षरे, कस्टम फॉन्ट व वाचन सहाय्य</div>
+
+          <div class="sheet-sec-lbl">अक्षर आकार (Font Size): <strong id="set-lbl-fs">${p.fontSize}px</strong></div>
+          <div class="slider-row">
+            <span>अ</span>
+            <input type="range" min="14" max="36" step="1" value="${p.fontSize}" oninput="document.getElementById('set-lbl-fs').textContent=this.value+'px';GranthalayApp.updateSettingPref('fontSize',Number(this.value),true)" />
+            <span style="font-size:22px;font-weight:700">अ</span>
+          </div>
+
+          <div class="sheet-sec-lbl">अक्षर जाडी (Font Weight): <strong>${p.fontWeight || 400}</strong></div>
+          <div class="seg-row five">
+            ${[300, 400, 500, 600, 700].map((w) => `
+              <button type="button" class="seg-btn ${(p.fontWeight || 400) === w ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('fontWeight',${w})">${w}</button>
+            `).join('')}
+          </div>
+
+          <div class="sheet-sec-lbl">ओळींतील अंतर (Line Spacing): <strong id="set-lbl-lh">${p.lineHeight}</strong></div>
+          <div class="slider-row">
+            <span>दाट</span>
+            <input type="range" min="1.3" max="2.2" step="0.06" value="${p.lineHeight}" oninput="document.getElementById('set-lbl-lh').textContent=Number(this.value).toFixed(2);GranthalayApp.updateSettingPref('lineHeight',Number(this.value),true)" />
+            <span>मोकळे</span>
+          </div>
+
+          <div class="sheet-sec-lbl">परिच्छेदातील अंतर (Paragraph): <strong id="set-lbl-ps">${Number(p.paragraphSpacing ?? 0.92).toFixed(2)}</strong></div>
+          <div class="slider-row">
+            <span>कमी</span>
+            <input type="range" min="0.4" max="1.8" step="0.1" value="${p.paragraphSpacing ?? 0.92}" oninput="document.getElementById('set-lbl-ps').textContent=Number(this.value).toFixed(2);GranthalayApp.updateSettingPref('paragraphSpacing',Number(this.value),true)" />
+            <span>जास्त</span>
+          </div>
+
+          <div class="sheet-sec-lbl">दोन्ही बाजूंचा समास (Margin): <strong id="set-lbl-mx">${p.marginX}px</strong></div>
+          <div class="slider-row">
+            <span>कमी</span>
+            <input type="range" min="10" max="40" step="2" value="${p.marginX}" oninput="document.getElementById('set-lbl-mx').textContent=this.value+'px';GranthalayApp.updateSettingPref('marginX',Number(this.value),true)" />
+            <span>जास्त</span>
+          </div>
+
+          <div class="sheet-sec-lbl" style="display:flex;justify-content:space-between;align-items:center">
+            <span>फॉन्ट स्टाईल व कस्टम फॉन्ट</span>
+            <button type="button" class="chip-mini" onclick="document.getElementById('input-import-font').click()">＋ फॉन्ट जोडा (.ttf)</button>
+          </div>
+          <div class="seg-row">
+            <button type="button" class="seg-btn ${p.fontFamily === 'serif' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('fontFamily','serif')">सेरिफ</button>
+            <button type="button" class="seg-btn ${p.fontFamily === 'marathi' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('fontFamily','marathi')">मराठी स्पष्ट</button>
+            <button type="button" class="seg-btn ${p.fontFamily === 'sans' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('fontFamily','sans')">सॅन्स</button>
+          </div>
+          ${customFonts.length ? `
+            <div class="custom-font-list">
+              ${customFonts.map((cf) => `
+                <div class="cf-row">
+                  <button type="button" class="chip-mini ${p.fontFamily === ('custom:' + cf.id) ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('fontFamily','custom:${cf.id}')">${esc(cf.name)}</button>
+                  <button type="button" class="icon-btn sm danger" title="फॉन्ट काढा" onclick="GranthalayApp.deleteCustomFont('${cf.id}')">🗑</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">डिस्लेक्सिया-फ्रेंडली मोड</div><div class="st-sub">मोकळी अक्षर-रचना व डोळ्यांना आराम</div></div>
+            <button type="button" class="switch ${p.dyslexiaMode ? 'on' : ''}" onclick="GranthalayApp.updateSettingPref('dyslexiaMode', ${!p.dyslexiaMode})"></button>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">डाव्या कडेवरून उजेड स्वाईप</div><div class="st-sub">बंद केल्यास स्वाईपने उजेड बदलणार नाही</div></div>
+            <button type="button" class="switch ${brSwipeOn ? 'on' : ''}" onclick="GranthalayApp.updateSettingPref('brightnessSwipe', ${!brSwipeOn})"></button>
+          </div>
+        </div>
+
         <div class="set-card">
           <div class="set-title">ऑनलाईन अनुवाद सेटिंग्ज</div>
           <div class="field">
@@ -460,8 +669,8 @@
         </div>
 
         <div class="set-card">
-          <div class="set-title">अभ्यास डेटा बॅकअप (शब्दबँक, नोट्स व बुकमार्क)</div>
-          <div class="set-sub">तुमचे सर्व जतन केलेले शब्द, हायलाईट्स आणि नोट्स JSON फाईलमध्ये सुरक्षित ठेवा.</div>
+          <div class="set-title">अभ्यास डेटा बॅकअप (शब्दबँक, नोट्स, आकडेवारी व बुकमार्क)</div>
+          <div class="set-sub">तुमचे सर्व जतन केलेले शब्द, हायलाईट्स, नोट्स आणि वाचन आकडेवारी JSON फाईलमध्ये सुरक्षित ठेवा.</div>
           <div style="display:flex;gap:10px;margin-top:12px">
             <button type="button" class="btn btn-primary" style="flex:1" onclick="GranthalayApp.downloadBackup()">⬇ बॅकअप घ्या</button>
             <button type="button" class="btn btn-secondary" style="flex:1" onclick="document.getElementById('input-import-backup').click()">⬆ रिस्टोअर करा</button>
@@ -469,10 +678,41 @@
         </div>
 
         <div class="set-card">
-          <div class="set-title">ग्रंथालय (Granthalay) v1.0</div>
-          <div class="set-sub">१००% ऑफलाईन EPUB, PDF व TXT ई-बुक रीडर • 3D पान फ्लिप • तीक्ष्ण मराठी/इंग्रजी फॉन्ट्स • ऑनलाईन अनुवाद व द्विभाषिक वाचन • शब्दबँक • ऑडिओबुक (TTS).</div>
+          <div class="set-title">ग्रंथालय (Granthalay) v2.0 • टप्पा १</div>
+          <div class="set-sub">वेगवान IndexedDB v2 इंजिन • ऑटो-स्क्रोल • फोकस मोड • वाचन पट्टी • कागदी पोत • कस्टम फॉन्ट • डिस्लेक्सिया मोड • लँडस्केप व पूर्ण-स्क्रीन • दैनिक वाचन ध्येय व स्ट्रीक डॅशबोर्ड • 3D पेपर कर्ल व सौम्य आवाज.</div>
         </div>
       `;
+    },
+
+    async setAccentTheme(key) {
+      await window.GranthalayDB.savePrefs({ accentTheme: key });
+      if (window.ReadingTools) window.ReadingTools.applyAccentTheme(key);
+      await this.renderSettings();
+      this.toast('अ‍ॅप रंगछटा बदलली!');
+    },
+
+    async deleteCustomFont(id) {
+      await window.GranthalayDB.deleteCustomFont(id);
+      const p = window.GranthalayDB.getPrefsSync();
+      if (p.fontFamily === ('custom:' + id)) {
+        await window.GranthalayDB.savePrefs({ fontFamily: 'serif' });
+      }
+      if (window.ReadingTools) await window.ReadingTools.loadAllCustomFonts();
+      await this.renderSettings();
+      this.toast('कस्टम फॉन्ट काढून टाकला.');
+    },
+
+    async updateSettingPref(key, val, skipRerender) {
+      await window.GranthalayDB.savePrefs({ [key]: val });
+      if (!skipRerender) {
+        await this.renderSettings();
+        this.toast('सेटिंग सेव्ह झाली!');
+      }
+    },
+
+    async toggleSettingVibrate(nextVal) {
+      await this.updateSettingPref('flipVibrate', nextVal);
+      if (nextVal && window.PageCurl) window.PageCurl.triggerHaptic(true);
     },
 
     async saveSetting(k, v) {

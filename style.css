@@ -1392,3 +1392,419 @@ mark.gr-hl-pink   { background: rgba(246, 152, 188, 0.36); }
   background: rgba(128, 128, 128, 0.08);
   border-radius: 6px;
 }
+
+
+/* ============================================================================
+   v1.3: CRISP HTML TABLES & PDF EMBEDDED IMAGE TABLES (AMOLED/LIGHT/SEPIA/WARM)
+   ============================================================================ */
+.gr-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.7em 0 1em;
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  page-break-inside: avoid;
+}
+.reader-columns .gr-table-wrap {
+  padding-left: var(--r-margin-x);
+  padding-right: var(--r-margin-x);
+}
+.gr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84em;
+  line-height: 1.42;
+  border: 1px solid var(--r-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.gr-table th,
+.gr-table td {
+  border: 1px solid var(--r-border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.gr-table th {
+  background: rgba(108, 158, 255, 0.14);
+  font-weight: 700;
+}
+.gr-table tr:nth-child(even) td {
+  background: rgba(128, 128, 128, 0.06);
+}
+
+/* Embedded PDF Table/Diagram Image Card (crisp soft light backing in dark modes) */
+.gr-fig {
+  margin: 0.75em 0 1em;
+  text-align: center;
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  page-break-inside: avoid;
+}
+.gr-book-img {
+  max-width: 100%;
+  max-height: 46vh;
+  border-radius: 8px;
+  object-fit: contain;
+  display: inline-block;
+}
+.gr-pdf-img-fig .gr-book-img {
+  background: #ffffff;
+  padding: 5px;
+  border: 1px solid var(--r-border);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.25);
+}
+
+
+/* ============================================================================
+   v2.0 PHASE 1: MD3 POLISH, DAILY GOAL DASHBOARD, PAPER TEXTURES,
+   FOCUS MODE, READING RULER, AUTO-SCROLL, DYSLEXIA MODE & CUSTOM FONTS
+   ============================================================================ */
+:root {
+  --accent-soft: rgba(108, 158, 255, 0.16);
+}
+
+/* Paragraph Spacing Dynamic Variable */
+.gr-p {
+  margin: 0 0 var(--r-para-space, 0.92em);
+}
+
+/* Material Design 3 Accent Picker */
+.accent-swatches {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+.accent-swatches::-webkit-scrollbar { display: none; }
+.accent-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  border: 1.5px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.accent-dot-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.accent-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Segmented Row Variants */
+.seg-row.two  { grid-template-columns: repeat(2, 1fr); }
+.seg-row.four { grid-template-columns: repeat(4, 1fr); }
+.seg-row.five { grid-template-columns: repeat(5, 1fr); }
+.theme-swatches.five { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.theme-swatches.five .theme-swatch { padding: 10px 3px; font-size: 11px; }
+
+.color-pair-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+.color-pick-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.color-pick-box input[type="color"] {
+  width: 34px;
+  height: 26px;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.custom-font-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.custom-font-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.cf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--bg-elev);
+}
+
+/* Daily Reading Goal & Streak Card on Library Screen */
+.goal-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 14px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.goal-ring {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--pct, 0) * 1%), rgba(255, 255, 255, 0.12) 0);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+}
+.goal-ring::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: var(--bg-card);
+}
+.goal-ring span {
+  position: relative;
+  z-index: 2;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.goal-meta { flex: 1; min-width: 0; }
+.goal-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.goal-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.streak-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-sub);
+  flex-shrink: 0;
+}
+.streak-pill.lit {
+  background: rgba(245, 197, 99, 0.2);
+  color: var(--gold);
+}
+.goal-sub {
+  font-size: 12px;
+  color: var(--text-sub);
+  margin-top: 3px;
+}
+
+/* Reading Analytics Dashboard Sheet */
+.stat-kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.stat-kpi-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 13px 12px;
+  text-align: center;
+}
+.kpi-val { font-size: 20px; font-weight: 700; color: var(--text); }
+.kpi-lbl { font-size: 12px; color: var(--text-sub); margin-top: 3px; }
+
+.stat-section-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 13px 14px;
+  margin-bottom: 14px;
+}
+.stat-sec-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-sub);
+  margin-bottom: 12px;
+}
+.stat-chart {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  height: 116px;
+  align-items: end;
+}
+.stat-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.stat-bar-val { font-size: 10.5px; color: var(--text-sub); min-height: 14px; }
+.stat-bar-track {
+  width: 100%;
+  max-width: 24px;
+  flex: 1;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.stat-bar-fill {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 8px;
+  opacity: 0.72;
+}
+.stat-bar-col.today .stat-bar-fill {
+  background: var(--gold);
+  opacity: 1;
+}
+.stat-bar-lbl { font-size: 11px; color: var(--text-sub); }
+.stat-bar-col.today .stat-bar-lbl { color: var(--gold); font-weight: 700; }
+.pill-opt.active {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #fff;
+}
+
+/* Offline Subtle Paper Textures (Lightweight pure CSS, zero extra image files) */
+.reader-pane[data-paper-texture="paper"] {
+  background-image:
+    radial-gradient(rgba(140, 120, 90, 0.08) 1px, transparent 0),
+    radial-gradient(rgba(140, 120, 90, 0.05) 1px, transparent 0);
+  background-size: 18px 18px;
+  background-position: 0 0, 9px 9px;
+}
+.reader-pane[data-paper-texture="parchment"] {
+  background-image:
+    linear-gradient(135deg, rgba(168, 128, 68, 0.11) 0%, transparent 45%, rgba(120, 82, 34, 0.12) 100%),
+    repeating-linear-gradient(0deg, rgba(140, 105, 58, 0.04) 0px, rgba(140, 105, 58, 0.04) 1px, transparent 1px, transparent 6px);
+}
+.reader-pane[data-paper-texture="linen"] {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(128, 128, 128, 0.055) 0px, rgba(128, 128, 128, 0.055) 1px, transparent 1px, transparent 5px),
+    repeating-linear-gradient(90deg, rgba(128, 128, 128, 0.055) 0px, rgba(128, 128, 128, 0.055) 1px, transparent 1px, transparent 5px);
+}
+
+/* Dyslexia-Friendly Reading Mode */
+.reader-pane.is-dyslexia .gr-chapter-wrap {
+  letter-spacing: 0.055em;
+  word-spacing: 0.18em;
+}
+.reader-pane.is-dyslexia[data-reader-theme="light"] {
+  --r-bg: #faf6e8;
+  --r-text: #1c1d22;
+}
+
+/* Reading Focus Mode Dimming Bands */
+.reader-focus-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 24;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.56);
+  transition: height 0.12s linear, top 0.12s linear;
+}
+.reader-focus-mask.top { top: 0; }
+.reader-focus-mask.bottom { bottom: 0; }
+.reader-pane[data-reader-theme="light"] .reader-focus-mask,
+.reader-pane[data-reader-theme="sepia"] .reader-focus-mask {
+  background: rgba(20, 20, 24, 0.34);
+}
+
+/* Draggable Reading Ruler Guide */
+.reader-ruler-guide {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  pointer-events: none;
+  border-top: 1.5px solid var(--accent);
+  border-bottom: 1.5px solid var(--accent);
+  background: var(--accent-soft);
+}
+.reader-ruler-handle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent-solid);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ns-resize;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+/* Auto-Scroll Floating Mini-Bar */
+.reader-autoscroll-bar {
+  position: fixed;
+  left: 14px;
+  right: 14px;
+  max-width: 460px;
+  margin: 0 auto;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  z-index: 44;
+  background: rgba(20, 24, 34, 0.94);
+  color: #f1f3f6;
+  border: 1px solid rgba(108, 158, 255, 0.36);
+  border-radius: 999px;
+  padding: 8px 12px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.62);
+}
+.as-bar-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.as-speed-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.as-lbl { font-size: 11.5px; color: #b7c0cf; }
+.as-slider { width: 100%; accent-color: var(--accent-solid); margin: 0; }

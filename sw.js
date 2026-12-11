@@ -1,4 +1,4 @@
-const CACHE_NAME = 'granthalay-v1.2.0';
+const CACHE_NAME = 'granthalay-v2.0.0';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './translator.js',
   './tts_engine.js',
   './page_curl.js',
+  './reading_tools.js',
   './reader.js',
   './app.js',
   './manifest.json',

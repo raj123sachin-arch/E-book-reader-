@@ -1,12 +1,14 @@
 /* ============================================================================
-   ग्रंथालय (Granthalay) — Core E-Book Reader Engine (reader.js — v1.2)
-   - Zero-Clip Exact-Pixel Column Pagination + Auto-Hide Chrome on Page Flip
-   - Whole-Book Global Page Slider (1..totalPages for PDF & EPUB — never resets!)
-   - Strict Vertical-Only Left-Edge Brightness Gesture (with ON/OFF toggle)
-   - Real 3D Diagonal Paper Curl + Native Soft Paper Sound + Gentle Haptic Toggle
-   - PDF HiDPI Canvas Mode + Sharp Text Reflow Switch
-   - Tap-to-Translate + One-Tap Word Mode + Dual-View Paragraph Translation
-   - Highlights (4 colors) + Notes + Bookmarks + TOC + Full-Book Search + Export
+   ग्रंथालय (Granthalay) — Core E-Book Reader Engine (reader.js — v2.0 Phase 1)
+   - Zero-Clip Exact-Pixel Column Pagination + Whole-Book Global Slider
+   - 4 Classic Themes + Custom BG/Text Colors + 3 Offline Paper Textures
+   - Font Size, Family, Custom Imported Fonts, Font Weight (300-700),
+     Line Spacing, Paragraph Spacing, Margin, Alignment & Dyslexia Mode
+   - Auto-Scroll, Focus Mode, Draggable Reading Ruler, Landscape & Fullscreen
+   - Customizable Reading Toolbar + Live Reading Timer & Streak Tracking
+   - Real 3D Diagonal Paper Curl + Native Soft Paper Sound + Gentle Haptic
+   - PDF HiDPI Canvas Mode + Sharp Text Reflow + Auto Table/Image Extraction
+   - Tap-to-Translate + Dual-View + Highlights + Notes + Bookmarks + TTS
    ============================================================================ */
 (function () {
   const esc = (s) => window.BookParser ? window.BookParser.escHtml(s) : String(s || '');
@@ -30,8 +32,9 @@
   let _sliderSeekTimer = null;
   let _ttsBarOpen = false;
   let _searchResults = [];
+  let _sheetTab = 'theme';
 
-  // Whole-book global page map (so bottom slider spans the ENTIRE book smoothly)
+  // Whole-book global page map
   let _chapPageCounts = [];
   let _chapPageMeasured = [];
   let _globalTotalPages = 1;
@@ -57,25 +60,46 @@
     const root = $('view-reader');
     if (!root) return;
 
-    root.setAttribute('data-reader-theme', p.theme || 'amoled');
+    const theme = p.theme || 'amoled';
+    root.setAttribute('data-reader-theme', theme);
+    if (theme === 'custom') {
+      root.style.setProperty('--r-bg', p.customBg || '#12161f');
+      root.style.setProperty('--r-text', p.customText || '#eaeef5');
+    } else {
+      root.style.removeProperty('--r-bg');
+      root.style.removeProperty('--r-text');
+    }
+
     const fontMap = {
       serif: '"Noto Serif", "Noto Serif Devanagari", Georgia, "Times New Roman", serif',
       marathi: '"Noto Sans Devanagari", "Plus Jakarta Sans", -apple-system, sans-serif',
       sans: '"Plus Jakarta Sans", "Noto Sans Devanagari", -apple-system, Roboto, sans-serif',
       mono: '"Google Sans Code", ui-monospace, Menlo, Consolas, monospace'
     };
+    const customCss = (window.ReadingTools && window.ReadingTools.resolveCustomFontCss)
+      ? window.ReadingTools.resolveCustomFontCss(p.fontFamily)
+      : null;
+
     const fs = Number(p.fontSize || 20);
     const lh = Number(p.lineHeight || 1.72);
-    const linePx = Math.round(fs * lh);
+    const linePx = Math.round(fs * (p.dyslexiaMode ? Math.max(lh, 1.92) : lh));
+    const pSpace = Number(p.paragraphSpacing ?? 0.92);
+    const fWeight = Number(p.fontWeight || (p.fontBold ? 600 : 400));
 
     root.style.setProperty('--r-font-size', fs + 'px');
     root.style.setProperty('--r-line-height', linePx + 'px');
+    root.style.setProperty('--r-para-space', (p.dyslexiaMode ? Math.max(pSpace, 1.25) : pSpace) + 'em');
     root.style.setProperty('--r-margin-x', (p.marginX || 20) + 'px');
-    root.style.setProperty('--r-font-family', fontMap[p.fontFamily] || fontMap.serif);
-    root.style.setProperty('--r-font-weight', p.fontBold ? '600' : '400');
-    root.style.setProperty('--r-text-align', p.textAlign || 'left');
+    root.style.setProperty('--r-font-family', p.dyslexiaMode
+      ? '"Plus Jakarta Sans", "Noto Sans Devanagari", Verdana, sans-serif'
+      : (customCss || fontMap[p.fontFamily] || fontMap.serif));
+    root.style.setProperty('--r-font-weight', String(fWeight));
+    root.style.setProperty('--r-text-align', p.dyslexiaMode ? 'left' : (p.textAlign || 'left'));
 
     applyBrightness(p.brightness ?? 100, false);
+    if (window.ReadingTools) {
+      window.ReadingTools.syncRulerAndFocusDom();
+    }
   }
 
   function applyBrightness(val, showHud) {
@@ -129,7 +153,6 @@
     }
     const p = window.GranthalayDB.getPrefsSync();
     const fs = Number(p.fontSize || 20);
-    // Rough initial chars per phone screen (auto-calibrated once current chapter renders!)
     const estCharsPerScreen = Math.max(320, Math.round(1150 * Math.pow(18 / fs, 1.75)));
     _chapPageCounts = _book.chapters.map((ch) => {
       const len = (ch && ch.text ? ch.text.length : 0);
@@ -154,8 +177,6 @@
   function recomputeGlobalPageStats() {
     if (!_book) return;
 
-    // For PDF books (both Canvas and Reflow, old 5-page chunks or new 1-page chapters):
-    // Always show exact REAL PDF page count (1 .. book.totalPages)!
     if (_book.format === 'pdf' && (_book.totalPages || 0) > 0) {
       const totalPdf = Math.max(1, _book.totalPages);
       _globalTotalPages = totalPdf;
@@ -169,7 +190,6 @@
       return;
     }
 
-    // For EPUB & TXT books: calibrate unmeasured chapters from current chapter's exact density
     if (_chapPageCounts.length !== _book.chapters.length) {
       initBookPageMap();
       return;
@@ -312,7 +332,7 @@
     }
   }
 
-  // --- Zero-Clip, Zero-Drift Exact Integer Column Pagination ---
+  // --- Zero-Clip Exact Integer Column Pagination ---
   function layoutPaginated(targetPageIdx, animateDir) {
     const p = window.GranthalayDB.getPrefsSync();
     const stage = $('reader-stage');
@@ -337,10 +357,8 @@
 
     const rect = stage.getBoundingClientRect();
     const colW = Math.max(240, Math.floor(rect.width));
-    const colH = Math.max(260, Math.floor(rect.height));
+    const colH = Math.max(220, Math.floor(rect.height));
 
-    // ZERO padding & ZERO column-gap on the multi-column container!
-    // Horizontal margins live on inner block elements so stride === EXACTLY colW (zero clipping!)
     _colStride = colW;
     scroller.style.padding = '0px';
     scroller.style.width = colW + 'px';
@@ -349,7 +367,6 @@
     scroller.style.columnGap = '0px';
     scroller.style.columnFill = 'auto';
 
-    // Exact column count from measured scrollWidth
     const rawW = scroller.scrollWidth;
     _totalPages = Math.max(1, Math.round(rawW / colW));
 
@@ -371,7 +388,6 @@
     updateFooterInfo();
   }
 
-  // --- Realistic 3D Corner Page Curl Wrapper ---
   function run3DPageFlip(direction, onMidSwitch) {
     const p = window.GranthalayDB.getPrefsSync();
     if (p.pageMode === 'slide') {
@@ -400,7 +416,6 @@
     );
   }
 
-  // --- Render Current Chapter (EPUB/TXT/PDF-Reflow) ---
   function renderChapter(chapIdx, targetPage) {
     return new Promise((resolve) => {
       if (!_book || !_book.chapters.length) { resolve(); return; }
@@ -424,7 +439,6 @@
       const activeHost = p.pageMode === 'scroll' ? scrollHost : colHost;
       applyHighlightsToDom(activeHost);
 
-      // Measure synchronously first so PageCurl 'prev' clone gets exact layout immediately
       layoutPaginated(targetPage ?? 0, false);
 
       requestAnimationFrame(() => {
@@ -445,7 +459,6 @@
     });
   }
 
-  // --- Render PDF HiDPI Sharp Canvas Page ---
   async function renderPdfCanvasPage(pageNum) {
     if (!_book || !_book.pdfData) return;
     const stage = $('reader-stage');
@@ -488,7 +501,6 @@
     }
   }
 
-  // --- Dual-View Paragraph-by-Paragraph Translation (Cached Offline!) ---
   async function runDualViewForChapter(container) {
     if (!container) return;
     const myRun = ++_dualRunId;
@@ -534,11 +546,12 @@
     layoutPaginated(_pageIdx, false);
   }
 
-  // --- Navigation: Next / Prev Page (Auto-hides chrome so bottom bar NEVER covers text!) ---
+  // --- Navigation: Next / Prev Page ---
   function nextPage() {
     if (!_book || _isFlipping) return;
     hideSelectionPopups();
     if (_chromeVisible) setChromeVisible(false);
+    if (window.ReadingTools) window.ReadingTools.recordPageTurn();
 
     if (isPdfCanvasActive()) {
       if (_pdfPage < (_book.totalPages || 1)) {
@@ -575,6 +588,7 @@
     if (!_book || _isFlipping) return;
     hideSelectionPopups();
     if (_chromeVisible) setChromeVisible(false);
+    if (window.ReadingTools) window.ReadingTools.markUserActive();
 
     if (isPdfCanvasActive()) {
       if (_pdfPage > 1) {
@@ -599,18 +613,15 @@
     }
   }
 
-  // --- Jump Anywhere in Whole Book from Bottom Slider ---
   function jumpToGlobalPage(targetPage) {
     if (!_book) return;
     const target = Math.max(1, Math.min(_globalTotalPages, Math.round(Number(targetPage) || 1)));
 
-    // 1. PDF Book (Canvas or Reflow)
     if (_book.format === 'pdf' && (_book.totalPages || 0) > 0) {
       if (isPdfCanvasActive()) {
         renderPdfCanvasPage(target);
         return;
       }
-      // Find matching chapter containing real PDF page `target`
       let foundChap = 0;
       let subRatio = 0;
       for (let i = 0; i < _book.chapters.length; i++) {
@@ -637,7 +648,6 @@
       return;
     }
 
-    // 2. EPUB / TXT Book (Map global page back to exact chapter & sub-page)
     let acc = 0;
     let targetChap = _book.chapters.length - 1;
     let targetSub = 0;
@@ -658,7 +668,6 @@
     }
   }
 
-  // --- Selection & One-Tap Word Translation ---
   function hideSelectionPopups() {
     const bar = $('reader-sel-bar');
     const pop = $('reader-trans-popup');
@@ -804,13 +813,13 @@
     window.GranthalayApp.toast(note ? 'हायलाईट आणि टीप सेव्ह झाली!' : 'हायलाईट सेव्ह झाले!');
   }
 
-  // --- Touch, Live Interactive 3D Curl Drag, Strict Vertical Brightness & Click Binding ---
   function bindViewportGestures() {
     const area = $('reader-viewport');
     if (!area || area.dataset.bound) return;
     area.dataset.bound = '1';
 
     area.addEventListener('touchstart', (e) => {
+      if (window.ReadingTools) window.ReadingTools.markUserActive();
       if (e.touches.length !== 1 || _isFlipping) return;
       if (e.target.closest('.pdf-zoom-bar, .scroll-chap-nav')) return;
       const t = e.touches[0];
@@ -831,7 +840,6 @@
       const dx = t.clientX - _tStartX;
       const dy = t.clientY - _tStartY;
 
-      // 1. Strict vertical-only left-edge brightness swipe (never fires on horizontal page flips!)
       if (_brightnessEdgeCandidate && !_brightnessGesture) {
         if (Math.abs(dx) > 12) {
           _brightnessEdgeCandidate = false;
@@ -847,7 +855,6 @@
         return;
       }
 
-      // 2. Interactive Live Finger-Follow 3D Corner Curl (Right -> Left for Next Page)
       const p = window.GranthalayDB.getPrefsSync();
       if (p.pageMode === 'flip' && window.PageCurl && !isPdfCanvasActive() && !_isFlipping) {
         if (!_liveDragActive && dx < -18 && Math.abs(dx) > Math.abs(dy) * 1.25 && _pageIdx < _totalPages - 1) {
@@ -900,6 +907,7 @@
           if (!commit) {
             layoutPaginated(_liveDragOrigPage, false);
           } else {
+            if (window.ReadingTools) window.ReadingTools.recordPageTurn();
             scheduleProgressSave();
           }
         });
@@ -908,7 +916,6 @@
 
       setTimeout(checkTextSelection, 120);
 
-      // Standard swipe for chapter boundary, prev page, slide mode, or PDF canvas
       const p = window.GranthalayDB.getPrefsSync();
       if ((p.pageMode !== 'scroll' || isPdfCanvasActive()) && Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.25 && dt < 650) {
         _suppressNextClick = true;
@@ -918,6 +925,7 @@
     }, { passive: true });
 
     area.addEventListener('click', (e) => {
+      if (window.ReadingTools) window.ReadingTools.markUserActive();
       if (_suppressNextClick) {
         _suppressNextClick = false;
         return;
@@ -968,11 +976,11 @@
     window.addEventListener('resize', () => {
       if (_book && !$('view-reader').classList.contains('hidden') && !isPdfCanvasActive()) {
         layoutPaginated(_pageIdx, false);
+        if (window.ReadingTools) window.ReadingTools.syncRulerAndFocusDom();
       }
     });
   }
 
-  // --- TTS Mini-Player UI Sync ---
   function renderTtsMiniBar(state) {
     const bar = $('reader-tts-bar');
     if (!bar) return;
@@ -1012,12 +1020,36 @@
         window.GranthalayApp.toast('पुस्तक सापडले नाही.');
         return;
       }
+
+      if (book.format === 'pdf' && book.pdfData && (book.parserVersion || 1) < (window.BookParser.PDF_PARSER_VERSION || 3)) {
+        const loader = $('import-loader');
+        const loaderTxt = $('import-loader-text');
+        if (loader) loader.classList.remove('hidden');
+        try {
+          const upgraded = await window.BookParser.reparsePdfBuffer(book.pdfData, (st) => {
+            if (loaderTxt) loaderTxt.textContent = st;
+          });
+          book.chapters = upgraded.chapters;
+          book.totalPages = upgraded.totalPages;
+          book.isScannedPdf = upgraded.isScannedPdf;
+          book.parserVersion = upgraded.parserVersion;
+          const savedPdfPg = book.progress?.pdfPage || 1;
+          book.progress = Object.assign({}, book.progress || {}, {
+            chapterIdx: Math.max(0, Math.min(book.chapters.length - 1, savedPdfPg - 1)),
+            pageIdx: 0
+          });
+          await window.GranthalayDB.saveBook(book);
+        } catch (_) {}
+        if (loader) loader.classList.add('hidden');
+      }
+
       _book = book;
       _pdfDoc = null;
       _pdfZoom = 1.0;
       _ttsBarOpen = false;
       _isFlipping = false;
       if (window.PageCurl) window.PageCurl.cancel();
+      if (window.ReadingTools) window.ReadingTools.stopAutoScroll();
       window.TTS.stop(true);
       hideSelectionPopups();
 
@@ -1045,9 +1077,15 @@
         window.GranthalayApp.toast('ही स्कॅन केलेली PDF आहे — स्पष्ट पाहण्यासाठी मूळ पान (Canvas) मोड चालू केला आहे.', 3800);
       }
 
+      const prefs = window.GranthalayDB.getPrefsSync();
+      if (window.ReadingTools) {
+        window.ReadingTools.startSession(book.id);
+        window.ReadingTools.applyOrientation(prefs.orientation || 'auto');
+        if (prefs.fullscreenLock) window.ReadingTools.applyFullscreen(true);
+      }
+
       applyThemeAndTypography();
       bindViewportGestures();
-      // Start clean fullscreen (floating ⚙️ मेनू pill stays visible in top-right) so bottom bar NEVER hides text!
       setChromeVisible(false);
       this.syncTopButtons();
 
@@ -1074,6 +1112,12 @@
     async closeReader() {
       await saveProgressNow();
       if (window.PageCurl) window.PageCurl.cancel();
+      if (window.ReadingTools) {
+        window.ReadingTools.stopAutoScroll();
+        window.ReadingTools.stopSession();
+        window.ReadingTools.applyOrientation('auto');
+        window.ReadingTools.applyFullscreen(false);
+      }
       window.TTS.stop(true);
       _ttsBarOpen = false;
       _isFlipping = false;
@@ -1092,20 +1136,61 @@
       window.GranthalayApp.renderLibrary();
     },
 
-    showChrome() {
-      setChromeVisible(true);
+    showChrome() { setChromeVisible(true); },
+    hideSelectionPopups,
+
+    refreshAppearance() {
+      applyThemeAndTypography();
+      this.syncTopButtons();
+      if (_book && !isPdfCanvasActive()) {
+        layoutPaginated(_pageIdx, false);
+      }
     },
 
-    hideSelectionPopups,
+    async refreshLayoutForMode() {
+      if (_book && !isPdfCanvasActive()) {
+        await renderChapter(_chapterIdx, _pageIdx);
+      }
+    },
 
     syncTopButtons() {
       const p = window.GranthalayDB.getPrefsSync();
+      const tb = p.toolbarButtons || {};
       const dualBtn = $('btn-reader-dual');
       const tapBtn = $('btn-reader-tapword');
+      const bmBtn = $('btn-reader-bookmark');
+      const focusBtn = $('btn-reader-focus');
+      const rulerBtn = $('btn-reader-ruler');
+      const asBtn = $('btn-reader-autoscroll');
+      const landBtn = $('btn-reader-landscape');
       const pdfBtn = $('btn-pdf-mode');
-      if (dualBtn) dualBtn.classList.toggle('active', Boolean(p.dualView));
-      if (tapBtn) tapBtn.classList.toggle('active', Boolean(p.tapWordMode));
-      if (pdfBtn) pdfBtn.textContent = isPdfCanvasActive() ? 'मजकूर' : 'मूळ पान';
+
+      if (dualBtn) { dualBtn.classList.toggle('hidden', tb.dual === false); dualBtn.classList.toggle('active', Boolean(p.dualView)); }
+      if (tapBtn)  { tapBtn.classList.toggle('hidden', tb.tapword === false); tapBtn.classList.toggle('active', Boolean(p.tapWordMode)); }
+      if (bmBtn)   { bmBtn.classList.toggle('hidden', tb.bookmark === false); }
+      if (focusBtn){ focusBtn.classList.toggle('hidden', !tb.focus); focusBtn.classList.toggle('active', Boolean(p.focusMode)); }
+      if (rulerBtn){ rulerBtn.classList.toggle('hidden', !tb.ruler); rulerBtn.classList.toggle('active', Boolean(p.rulerMode)); }
+      if (asBtn)   { asBtn.classList.toggle('hidden', !tb.autoscroll); asBtn.classList.toggle('active', Boolean(window.ReadingTools && window.ReadingTools.isAutoScrollActive())); }
+      if (landBtn) { landBtn.classList.toggle('hidden', !tb.landscape); landBtn.classList.toggle('active', p.orientation === 'landscape'); }
+      if (pdfBtn)  { pdfBtn.textContent = isPdfCanvasActive() ? 'मजकूर' : 'मूळ पान'; }
+    },
+
+    async toggleQuickPref(key) {
+      const cur = Boolean(window.GranthalayDB.getPrefsSync()[key]);
+      await window.GranthalayDB.savePrefs({ [key]: !cur });
+      applyThemeAndTypography();
+      this.syncTopButtons();
+      const names = { focusMode: 'फोकस मोड', rulerMode: 'वाचन पट्टी (Ruler)' };
+      window.GranthalayApp.toast(`${names[key] || key}: ${!cur ? 'चालू' : 'बंद'}`);
+    },
+
+    async toggleLandscapeQuick() {
+      const cur = window.GranthalayDB.getPrefsSync().orientation || 'auto';
+      const next = cur === 'landscape' ? 'portrait' : 'landscape';
+      await window.GranthalayDB.savePrefs({ orientation: next });
+      if (window.ReadingTools) window.ReadingTools.applyOrientation(next);
+      this.syncTopButtons();
+      window.GranthalayApp.toast(next === 'landscape' ? 'लँडस्केप मोड सुरू' : 'पोर्ट्रेट मोड सुरू');
     },
 
     nextPage,
@@ -1113,7 +1198,6 @@
 
     onSliderSeek(val) {
       const target = Math.max(1, Math.min(_globalTotalPages, Math.round(Number(val) || 1)));
-      // Update label immediately while sliding
       const pageLabel = $('reader-footer-page');
       const pct = Math.round((target / Math.max(1, _globalTotalPages)) * 100);
       if (pageLabel) pageLabel.textContent = `पान ${target}/${_globalTotalPages} • ${pct}%`;
@@ -1282,113 +1366,247 @@
       `);
     },
 
-    // --- Typography, Theme, Page Curl, Sound & Haptic Sheet (Aa) ---
-    openAppearanceSheet() {
+    // --- 4-Tab Material Design 3 Appearance & Pro Reading Tools Sheet (Aa) ---
+    openAppearanceSheet(tabOverride) {
+      if (tabOverride) _sheetTab = tabOverride;
+      const tab = _sheetTab || 'theme';
       const p = window.GranthalayDB.getPrefsSync();
       const sndOn = p.flipSound !== false;
       const vibOn = p.flipVibrate !== false;
       const brSwipeOn = p.brightnessSwipe !== false;
       const sndVolPct = Math.round((typeof p.flipSoundVol === 'number' ? p.flipSoundVol : 0.35) * 100);
+      const customFonts = (window.ReadingTools && window.ReadingTools.getCustomFonts()) || [];
+      const tb = p.toolbarButtons || {};
 
-      window.GranthalayApp.openSheet('वाचन सेटिंग्ज (Fonts, 3D Flip & Sound)', `
-        <div class="sheet-sec-lbl">थीम (Reading Theme)</div>
-        <div class="theme-swatches">
-          <button type="button" class="theme-swatch sw-amoled ${p.theme === 'amoled' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','amoled')">AMOLED काळा</button>
-          <button type="button" class="theme-swatch sw-light ${p.theme === 'light' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','light')">पांढरा</button>
-          <button type="button" class="theme-swatch sw-sepia ${p.theme === 'sepia' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','sepia')">सेपिया</button>
-          <button type="button" class="theme-swatch sw-warm ${p.theme === 'warm' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','warm')">रात्रीचा वॉर्म</button>
-        </div>
+      let bodyHtml = '';
 
-        <div class="sheet-sec-lbl">पान उलटण्याची पद्धत (Page Flip)</div>
-        <div class="seg-row">
-          <button type="button" class="seg-btn ${p.pageMode === 'flip' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','flip')">📖 3D कर्ल</button>
-          <button type="button" class="seg-btn ${p.pageMode === 'slide' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','slide')">↔ स्लाइड</button>
-          <button type="button" class="seg-btn ${p.pageMode === 'scroll' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','scroll')">↕ स्क्रोल</button>
-        </div>
-
-        <div class="sheet-toggle-row">
-          <div>
-            <div class="st-title">पान उलटण्याचा सौम्य आवाज</div>
-            <div class="st-sub">कागद पलटल्यासारखा हलका आवाज</div>
+      if (tab === 'theme') {
+        bodyHtml = `
+          <div class="sheet-sec-lbl">वाचन थीम (Reading Theme)</div>
+          <div class="theme-swatches five">
+            <button type="button" class="theme-swatch sw-amoled ${p.theme === 'amoled' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','amoled')">AMOLED</button>
+            <button type="button" class="theme-swatch sw-light ${p.theme === 'light' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','light')">पांढरा</button>
+            <button type="button" class="theme-swatch sw-sepia ${p.theme === 'sepia' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','sepia')">सेपिया</button>
+            <button type="button" class="theme-swatch sw-warm ${p.theme === 'warm' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','warm')">वॉर्म</button>
+            <button type="button" class="theme-swatch sw-custom ${p.theme === 'custom' ? 'active' : ''}" style="background:${esc(p.customBg || '#12161f')};color:${esc(p.customText || '#eaeef5')}" onclick="GranthalayReader.updatePref('theme','custom')">कस्टम</button>
           </div>
-          <button type="button" class="switch ${sndOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('flipSound', ${!sndOn})"></button>
-        </div>
 
-        ${sndOn ? `
-          <div class="sheet-sec-lbl" style="display:flex;justify-content:space-between;align-items:center">
-            <span>आवाजाची पातळी: <strong id="lbl-sv">${sndVolPct}%</strong></span>
-            <button type="button" class="chip-mini" onclick="PageCurl && PageCurl.playSoftPageSound(1.0)">🔊 तपासा</button>
+          ${p.theme === 'custom' ? `
+            <div class="color-pair-row">
+              <label class="color-pick-box"><span>पार्श्वभूमी रंग</span><input type="color" value="${esc(p.customBg || '#12161f')}" oninput="GranthalayReader.updatePref('customBg', this.value, true)" /></label>
+              <label class="color-pick-box"><span>अक्षर रंग</span><input type="color" value="${esc(p.customText || '#eaeef5')}" oninput="GranthalayReader.updatePref('customText', this.value, true)" /></label>
+            </div>
+          ` : ''}
+
+          <div class="sheet-sec-lbl">कागदाचा पोत (Paper Texture)</div>
+          <div class="seg-row four">
+            <button type="button" class="seg-btn ${(p.paperTexture || 'none') === 'none' ? 'active' : ''}" onclick="GranthalayReader.updatePref('paperTexture','none')">साधा</button>
+            <button type="button" class="seg-btn ${p.paperTexture === 'paper' ? 'active' : ''}" onclick="GranthalayReader.updatePref('paperTexture','paper')">कागद</button>
+            <button type="button" class="seg-btn ${p.paperTexture === 'parchment' ? 'active' : ''}" onclick="GranthalayReader.updatePref('paperTexture','parchment')">जुना कागद</button>
+            <button type="button" class="seg-btn ${p.paperTexture === 'linen' ? 'active' : ''}" onclick="GranthalayReader.updatePref('paperTexture','linen')">लिनन</button>
           </div>
+
+          <div class="sheet-sec-lbl">पान उलटण्याची पद्धत (Page Flip)</div>
+          <div class="seg-row">
+            <button type="button" class="seg-btn ${p.pageMode === 'flip' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','flip')">📖 3D कर्ल</button>
+            <button type="button" class="seg-btn ${p.pageMode === 'slide' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','slide')">↔ स्लाइड</button>
+            <button type="button" class="seg-btn ${p.pageMode === 'scroll' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','scroll')">↕ स्क्रोल</button>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">पान उलटण्याचा सौम्य आवाज</div><div class="st-sub">कागद पलटल्यासारखा हलका आवाज</div></div>
+            <button type="button" class="switch ${sndOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('flipSound', ${!sndOn})"></button>
+          </div>
+          ${sndOn ? `
+            <div class="sheet-sec-lbl" style="display:flex;justify-content:space-between;align-items:center">
+              <span>आवाजाची पातळी: <strong id="lbl-sv">${sndVolPct}%</strong></span>
+              <button type="button" class="chip-mini" onclick="PageCurl && PageCurl.playSoftPageSound(1.0)">🔊 तपासा</button>
+            </div>
+            <div class="slider-row">
+              <span>कमी</span>
+              <input type="range" min="10" max="100" step="5" value="${sndVolPct}" oninput="document.getElementById('lbl-sv').textContent=this.value+'%';GranthalayReader.updatePref('flipSoundVol',Number(this.value)/100,true)" onchange="PageCurl && PageCurl.playSoftPageSound(1.0)" />
+              <span>जास्त</span>
+            </div>
+          ` : ''}
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">पान उलटताना हलके व्हायब्रेशन</div><div class="st-sub">हाताला पानाचा सौम्य स्पर्श जाणवेल</div></div>
+            <button type="button" class="switch ${vibOn ? 'on' : ''}" onclick="GranthalayReader.toggleVibratePref(${!vibOn})"></button>
+          </div>
+
+          <div class="sheet-sec-lbl">उजेड (Brightness): <strong id="lbl-br">${p.brightness}%</strong></div>
+          <div class="slider-row">
+            <span>🌙</span>
+            <input type="range" min="25" max="100" step="5" value="${p.brightness}" oninput="document.getElementById('lbl-br').textContent=this.value+'%';GranthalayReader.updatePref('brightness',Number(this.value),true)" />
+            <span>☀️</span>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">डाव्या कडेवरून उजेड स्वाईप</div><div class="st-sub">बंद केल्यास स्वाईपने उजेड कधीच बदलणार नाही</div></div>
+            <button type="button" class="switch ${brSwipeOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('brightnessSwipe', ${!brSwipeOn})"></button>
+          </div>
+        `;
+      } else if (tab === 'font') {
+        bodyHtml = `
+          <div class="sheet-sec-lbl">अक्षर आकार (Font Size): <strong id="lbl-fs">${p.fontSize}px</strong></div>
+          <div class="slider-row">
+            <span>अ</span>
+            <input type="range" min="14" max="36" step="1" value="${p.fontSize}" oninput="document.getElementById('lbl-fs').textContent=this.value+'px';GranthalayReader.updatePref('fontSize',Number(this.value),true)" />
+            <span style="font-size:22px;font-weight:700">अ</span>
+          </div>
+
+          <div class="sheet-sec-lbl">अक्षर जाडी (Font Weight): <strong id="lbl-fw">${p.fontWeight || 400}</strong></div>
+          <div class="seg-row five">
+            ${[300, 400, 500, 600, 700].map((w) => `
+              <button type="button" class="seg-btn ${(p.fontWeight || 400) === w ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontWeight',${w})">${w}</button>
+            `).join('')}
+          </div>
+
+          <div class="sheet-sec-lbl">ओळींतील अंतर (Line Spacing): <strong id="lbl-lh">${p.lineHeight}</strong></div>
+          <div class="slider-row">
+            <span>दाट</span>
+            <input type="range" min="1.3" max="2.2" step="0.06" value="${p.lineHeight}" oninput="document.getElementById('lbl-lh').textContent=Number(this.value).toFixed(2);GranthalayReader.updatePref('lineHeight',Number(this.value),true)" />
+            <span>मोकळे</span>
+          </div>
+
+          <div class="sheet-sec-lbl">परिच्छेदातील अंतर (Paragraph Spacing): <strong id="lbl-ps">${Number(p.paragraphSpacing ?? 0.92).toFixed(2)}</strong></div>
           <div class="slider-row">
             <span>कमी</span>
-            <input type="range" min="10" max="100" step="5" value="${sndVolPct}" oninput="document.getElementById('lbl-sv').textContent=this.value+'%';GranthalayReader.updatePref('flipSoundVol',Number(this.value)/100,true)" onchange="PageCurl && PageCurl.playSoftPageSound(1.0)" />
+            <input type="range" min="0.4" max="1.8" step="0.1" value="${p.paragraphSpacing ?? 0.92}" oninput="document.getElementById('lbl-ps').textContent=Number(this.value).toFixed(2);GranthalayReader.updatePref('paragraphSpacing',Number(this.value),true)" />
             <span>जास्त</span>
           </div>
-        ` : ''}
 
-        <div class="sheet-toggle-row">
-          <div>
-            <div class="st-title">पान उलटताना हलके व्हायब्रेशन</div>
-            <div class="st-sub">हाताला पानाचा सौम्य स्पर्श जाणवेल</div>
+          <div class="sheet-sec-lbl">दोन्ही बाजूंचा समास (Margin): <strong id="lbl-mx">${p.marginX}px</strong></div>
+          <div class="slider-row">
+            <span>कमी</span>
+            <input type="range" min="10" max="40" step="2" value="${p.marginX}" oninput="document.getElementById('lbl-mx').textContent=this.value+'px';GranthalayReader.updatePref('marginX',Number(this.value),true)" />
+            <span>जास्त</span>
           </div>
-          <button type="button" class="switch ${vibOn ? 'on' : ''}" onclick="GranthalayReader.toggleVibratePref(${!vibOn})"></button>
-        </div>
 
-        <div class="sheet-sec-lbl">अक्षर आकार (Font Size): <strong id="lbl-fs">${p.fontSize}px</strong></div>
-        <div class="slider-row">
-          <span>अ</span>
-          <input type="range" min="14" max="36" step="1" value="${p.fontSize}" oninput="document.getElementById('lbl-fs').textContent=this.value+'px';GranthalayReader.updatePref('fontSize',Number(this.value),true)" />
-          <span style="font-size:22px;font-weight:700">अ</span>
-        </div>
-
-        <div class="sheet-sec-lbl">ओळींतील अंतर (Line Spacing): <strong id="lbl-lh">${p.lineHeight}</strong></div>
-        <div class="slider-row">
-          <span>दाट</span>
-          <input type="range" min="1.3" max="2.2" step="0.06" value="${p.lineHeight}" oninput="document.getElementById('lbl-lh').textContent=Number(this.value).toFixed(2);GranthalayReader.updatePref('lineHeight',Number(this.value),true)" />
-          <span>मोकळे</span>
-        </div>
-
-        <div class="sheet-sec-lbl">दोन्ही बाजूंचा समास (Margin): <strong id="lbl-mx">${p.marginX}px</strong></div>
-        <div class="slider-row">
-          <span>कमी</span>
-          <input type="range" min="10" max="40" step="2" value="${p.marginX}" oninput="document.getElementById('lbl-mx').textContent=this.value+'px';GranthalayReader.updatePref('marginX',Number(this.value),true)" />
-          <span>जास्त</span>
-        </div>
-
-        <div class="sheet-sec-lbl">फॉन्ट स्टाईल (Font Family)</div>
-        <div class="seg-row">
-          <button type="button" class="seg-btn ${p.fontFamily === 'serif' ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','serif')">सेरिफ</button>
-          <button type="button" class="seg-btn ${p.fontFamily === 'marathi' ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','marathi')">मराठी स्पष्ट</button>
-          <button type="button" class="seg-btn ${p.fontFamily === 'sans' ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','sans')">सॅन्स</button>
-        </div>
-
-        <div class="sheet-toggle-row">
-          <div>
-            <div class="st-title">जास्त गडद व तीक्ष्ण अक्षरे (Bold Sharp)</div>
-            <div class="st-sub">कमी उजेडात अक्षरे अधिक ठळक दिसतात</div>
+          <div class="sheet-sec-lbl">मजकूर संरेखन (Text Alignment)</div>
+          <div class="seg-row two">
+            <button type="button" class="seg-btn ${(p.textAlign || 'left') === 'left' ? 'active' : ''}" onclick="GranthalayReader.updatePref('textAlign','left')">डावीकडे (Left)</button>
+            <button type="button" class="seg-btn ${p.textAlign === 'justify' ? 'active' : ''}" onclick="GranthalayReader.updatePref('textAlign','justify')">समान (Justify)</button>
           </div>
-          <button type="button" class="switch ${p.fontBold ? 'on' : ''}" onclick="GranthalayReader.updatePref('fontBold', ${!p.fontBold})"></button>
-        </div>
 
-        <div class="sheet-sec-lbl">उजेड (Brightness): <strong id="lbl-br">${p.brightness}%</strong></div>
-        <div class="slider-row">
-          <span>🌙</span>
-          <input type="range" min="25" max="100" step="5" value="${p.brightness}" oninput="document.getElementById('lbl-br').textContent=this.value+'%';GranthalayReader.updatePref('brightness',Number(this.value),true)" />
-          <span>☀️</span>
-        </div>
-
-        <div class="sheet-toggle-row">
-          <div>
-            <div class="st-title">डाव्या कडेवरून उजेड स्वाईप</div>
-            <div class="st-sub">बंद केल्यास स्वाईपने उजेड कधीच बदलणार नाही</div>
+          <div class="sheet-sec-lbl" style="display:flex;justify-content:space-between;align-items:center">
+            <span>फॉन्ट स्टाईल (Font Family)</span>
+            <button type="button" class="chip-mini" onclick="document.getElementById('input-import-font').click()">＋ फॉन्ट जोडा (.ttf)</button>
           </div>
-          <button type="button" class="switch ${brSwipeOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('brightnessSwipe', ${!brSwipeOn})"></button>
-        </div>
+          <div class="seg-row">
+            <button type="button" class="seg-btn ${p.fontFamily === 'serif' ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','serif')">सेरिफ</button>
+            <button type="button" class="seg-btn ${p.fontFamily === 'marathi' ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','marathi')">मराठी स्पष्ट</button>
+            <button type="button" class="seg-btn ${p.fontFamily === 'sans' ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','sans')">सॅन्स</button>
+          </div>
+          ${customFonts.length ? `
+            <div class="custom-font-chips">
+              ${customFonts.map((cf) => `
+                <button type="button" class="chip-mini ${p.fontFamily === ('custom:' + cf.id) ? 'active' : ''}" onclick="GranthalayReader.updatePref('fontFamily','custom:${cf.id}')">${esc(cf.name)}</button>
+              `).join('')}
+            </div>
+          ` : ''}
 
-        <div style="margin-top:16px">
-          <button type="button" class="btn btn-secondary btn-block" onclick="GranthalayApp.closeSheet();GranthalayReader.closeReader()">📚 लायब्ररीत परत जा</button>
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">डिस्लेक्सिया-फ्रेंडली मोड (Dyslexia Assist)</div><div class="st-sub">मोकळी अक्षर-रचना, जास्त अंतर व डोळ्यांना आराम</div></div>
+            <button type="button" class="switch ${p.dyslexiaMode ? 'on' : ''}" onclick="GranthalayReader.updatePref('dyslexiaMode', ${!p.dyslexiaMode})"></button>
+          </div>
+        `;
+      } else if (tab === 'tools') {
+        const asRunning = Boolean(window.ReadingTools && window.ReadingTools.isAutoScrollActive());
+        bodyHtml = `
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">⏬ ऑटो-स्क्रोल (Auto-Scroll)</div><div class="st-sub">बोट न लावता आपोआप संथ वाचन सुरू ठेवा</div></div>
+            <button type="button" class="switch ${asRunning ? 'on' : ''}" onclick="GranthalayApp.closeSheet();ReadingTools.toggleAutoScrollPause()"></button>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">🎯 फोकस मोड (Reading Focus)</div><div class="st-sub">सध्याच्या ओळींव्यतिरिक्त वर-खालचा भाग मंद करते</div></div>
+            <button type="button" class="switch ${p.focusMode ? 'on' : ''}" onclick="GranthalayReader.updatePref('focusMode', ${!p.focusMode})"></button>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">📏 वाचन पट्टी (Reading Ruler)</div><div class="st-sub">ओळींवर बोटाने वर-खाली सरकवता येणारी मार्गदर्शक पट्टी</div></div>
+            <button type="button" class="switch ${p.rulerMode ? 'on' : ''}" onclick="GranthalayReader.updatePref('rulerMode', ${!p.rulerMode})"></button>
+          </div>
+
+          ${p.rulerMode ? `
+            <div class="sheet-sec-lbl">पट्टीची उंची (Ruler Height): <strong id="lbl-rh">${p.rulerHeight || 54}px</strong></div>
+            <div class="slider-row">
+              <span>बारीक</span>
+              <input type="range" min="36" max="106" step="4" value="${p.rulerHeight || 54}" oninput="document.getElementById('lbl-rh').textContent=this.value+'px';GranthalayReader.updatePref('rulerHeight',Number(this.value),true)" />
+              <span>रुंद</span>
+            </div>
+          ` : ''}
+
+          <div class="sheet-sec-lbl">स्क्रीन दिशा (Orientation / Landscape)</div>
+          <div class="seg-row">
+            <button type="button" class="seg-btn ${(p.orientation || 'auto') === 'auto' ? 'active' : ''}" onclick="GranthalayReader.setOrientationPref('auto')">ऑटो</button>
+            <button type="button" class="seg-btn ${p.orientation === 'portrait' ? 'active' : ''}" onclick="GranthalayReader.setOrientationPref('portrait')">उभी</button>
+            <button type="button" class="seg-btn ${p.orientation === 'landscape' ? 'active' : ''}" onclick="GranthalayReader.setOrientationPref('landscape')">आडवी (Landscape)</button>
+          </div>
+
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">पूर्ण-स्क्रीन मोड (Fullscreen Immersive)</div><div class="st-sub">वरची स्टेटस बार लपवून पूर्ण स्क्रीनवर वाचन</div></div>
+            <button type="button" class="switch ${p.fullscreenLock ? 'on' : ''}" onclick="GranthalayReader.setFullscreenPref(${!p.fullscreenLock})"></button>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:16px">
+            <button type="button" class="btn btn-secondary" style="flex:1" onclick="ReadingTools.openAnalyticsDashboard()">📊 आकडेवारी</button>
+            <button type="button" class="btn btn-secondary" style="flex:1" onclick="GranthalayApp.closeSheet();GranthalayReader.closeReader()">📚 लायब्ररी</button>
+          </div>
+        `;
+      } else {
+        const items = [
+          ['dual', 'अ/A द्विभाषिक अनुवाद बटण'],
+          ['tapword', 'शब्द टॅप-अनुवाद बटण'],
+          ['bookmark', '🔖 बुकमार्क बटण'],
+          ['focus', '🎯 फोकस मोड झटपट बटण'],
+          ['ruler', '📏 वाचन पट्टी झटपट बटण'],
+          ['autoscroll', '⏬ ऑटो-स्क्रोल झटपट बटण'],
+          ['landscape', '📱 लँडस्केप झटपट बटण']
+        ];
+        bodyHtml = `
+          <div class="set-sub" style="margin-bottom:10px">वाचनाच्या वरच्या पट्टीत कोणती झटपट बटणे दिसावीत ते निवडा:</div>
+          ${items.map(([k, lbl]) => {
+            const on = (k === 'dual' || k === 'tapword' || k === 'bookmark') ? (tb[k] !== false) : Boolean(tb[k]);
+            return `
+              <div class="sheet-toggle-row">
+                <div class="st-title">${lbl}</div>
+                <button type="button" class="switch ${on ? 'on' : ''}" onclick="GranthalayReader.toggleToolbarButton('${k}', ${!on})"></button>
+              </div>
+            `;
+          }).join('')}
+        `;
+      }
+
+      window.GranthalayApp.openSheet('वाचन सेटिंग्ज (Pro)', `
+        <div class="seg-row four" style="margin-bottom:12px">
+          <button type="button" class="seg-btn ${tab === 'theme' ? 'active' : ''}" onclick="GranthalayReader.openAppearanceSheet('theme')">थीम</button>
+          <button type="button" class="seg-btn ${tab === 'font' ? 'active' : ''}" onclick="GranthalayReader.openAppearanceSheet('font')">फॉन्ट</button>
+          <button type="button" class="seg-btn ${tab === 'tools' ? 'active' : ''}" onclick="GranthalayReader.openAppearanceSheet('tools')">साधने</button>
+          <button type="button" class="seg-btn ${tab === 'toolbar' ? 'active' : ''}" onclick="GranthalayReader.openAppearanceSheet('toolbar')">टूलबार</button>
         </div>
+        ${bodyHtml}
       `);
+    },
+
+    async toggleToolbarButton(key, val) {
+      await window.GranthalayDB.savePrefs({ toolbarButtons: { [key]: val } });
+      this.syncTopButtons();
+      this.openAppearanceSheet('toolbar');
+    },
+
+    async setOrientationPref(mode) {
+      await window.GranthalayDB.savePrefs({ orientation: mode });
+      if (window.ReadingTools) window.ReadingTools.applyOrientation(mode);
+      this.syncTopButtons();
+      this.openAppearanceSheet('tools');
+    },
+
+    async setFullscreenPref(enabled) {
+      await window.GranthalayDB.savePrefs({ fullscreenLock: enabled });
+      if (window.ReadingTools) window.ReadingTools.applyFullscreen(enabled);
+      this.openAppearanceSheet('tools');
     },
 
     async toggleVibratePref(nextVal) {
@@ -1400,11 +1618,13 @@
       const oldMode = window.GranthalayDB.getPrefsSync().pageMode;
       await window.GranthalayDB.savePrefs({ [key]: val });
       applyThemeAndTypography();
-      if (['fontSize', 'lineHeight', 'marginX', 'fontFamily'].includes(key)) {
+      this.syncTopButtons();
+      if (['fontSize', 'lineHeight', 'paragraphSpacing', 'marginX', 'fontFamily', 'dyslexiaMode'].includes(key)) {
         _chapPageMeasured = _chapPageMeasured.map(() => false);
       }
       if (!isPdfCanvasActive()) {
         if (key === 'pageMode' && oldMode !== val) {
+          if (val !== 'scroll' && window.ReadingTools) window.ReadingTools.stopAutoScroll();
           await renderChapter(_chapterIdx, _pageIdx);
         } else {
           layoutPaginated(_pageIdx, false);
@@ -1630,6 +1850,10 @@
     const bar = $('reader-sel-bar');
     if ((pop && !pop.classList.contains('hidden')) || (bar && !bar.classList.contains('hidden'))) {
       hideSelectionPopups();
+      return 'handled';
+    }
+    if (window.ReadingTools && window.ReadingTools.isAutoScrollActive()) {
+      window.ReadingTools.stopAutoScroll();
       return 'handled';
     }
     const readerView = $('view-reader');

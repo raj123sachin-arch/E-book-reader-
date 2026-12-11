@@ -26,7 +26,10 @@
             <div id="library-stats" class="brand-sub">ऑफलाईन ई-बुक रीडर</div>
           </div>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" onclick="GranthalayApp.triggerAddBook()">＋ पुस्तक जोडा</button>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button type="button" class="icon-btn sm" title="वाचन आकडेवारी" onclick="ReadingTools.openAnalyticsDashboard()">📊</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="GranthalayApp.triggerAddBook()">＋ पुस्तक जोडा</button>
+        </div>
       </header>
 
       <div class="lib-controls">
@@ -39,6 +42,7 @@
       </div>
 
       <div class="page-scroll">
+        <div id="daily-goal-box" class="hidden"></div>
         <div id="continue-reading-box" class="hidden"></div>
         <div id="library-grid" class="book-grid"></div>
       </div>
@@ -81,14 +85,14 @@
       <header class="app-header">
         <div>
           <h1 class="brand-title">सेटिंग्ज</h1>
-          <div class="brand-sub">अनुवाद, बॅकअप व ॲप माहिती</div>
+          <div class="brand-sub">थीम, फॉन्ट, अनुवाद व बॅकअप</div>
         </div>
       </header>
       <div id="settings-body" class="page-scroll"></div>
     </section>
 
     <!-- ==================== 5. FULLSCREEN READER VIEW ==================== -->
-    <section id="view-reader" class="view-pane reader-pane hidden" data-reader-theme="amoled">
+    <section id="view-reader" class="view-pane reader-pane hidden" data-reader-theme="amoled" data-paper-texture="none">
       <!-- Top Chrome -->
       <header class="reader-topbar">
         <button type="button" class="icon-btn" title="लायब्ररीत परत जा" onclick="GranthalayReader.closeReader()">←</button>
@@ -97,8 +101,12 @@
           <button type="button" id="btn-pdf-mode" class="chip-mini hidden" title="PDF मोड बदला" onclick="GranthalayReader.togglePdfViewMode()">मूळ पान</button>
           <button type="button" id="btn-reader-dual" class="chip-mini" title="परिच्छेद-दर-परिच्छेद अनुवाद" onclick="GranthalayReader.toggleDualView()">अ/A</button>
           <button type="button" id="btn-reader-tapword" class="chip-mini" title="शब्दावर टॅप करून अर्थ पहा" onclick="GranthalayReader.toggleTapWordMode()">शब्द</button>
+          <button type="button" id="btn-reader-focus" class="chip-mini hidden" title="फोकस मोड" onclick="GranthalayReader.toggleQuickPref('focusMode')">🎯</button>
+          <button type="button" id="btn-reader-ruler" class="chip-mini hidden" title="वाचन पट्टी (Ruler)" onclick="GranthalayReader.toggleQuickPref('rulerMode')">📏</button>
+          <button type="button" id="btn-reader-autoscroll" class="chip-mini hidden" title="ऑटो-स्क्रोल" onclick="ReadingTools.toggleAutoScrollPause()">⏬</button>
+          <button type="button" id="btn-reader-landscape" class="chip-mini hidden" title="लँडस्केप मोड" onclick="GranthalayReader.toggleLandscapeQuick()">📱</button>
           <button type="button" id="btn-reader-bookmark" class="icon-btn sm" title="बुकमार्क" onclick="GranthalayReader.toggleBookmark()">🔖</button>
-          <button type="button" class="chip-mini" title="फॉन्ट, थीम व आवाज सेटिंग्ज" onclick="GranthalayReader.openAppearanceSheet()">Aa</button>
+          <button type="button" class="chip-mini" title="फॉन्ट, थीम व वाचन साधने" onclick="GranthalayReader.openAppearanceSheet()">Aa</button>
         </div>
       </header>
 
@@ -132,6 +140,15 @@
         </div>
       </div>
 
+      <!-- Focus Mode Soft Dimming Bands -->
+      <div id="reader-focus-top" class="reader-focus-mask top hidden"></div>
+      <div id="reader-focus-bottom" class="reader-focus-mask bottom hidden"></div>
+
+      <!-- Draggable Reading Ruler Guide -->
+      <div id="reader-ruler-guide" class="reader-ruler-guide hidden">
+        <div id="reader-ruler-handle" class="reader-ruler-handle" title="वर-खाली ओढा">⋮</div>
+      </div>
+
       <!-- Selection Floating Action Bar -->
       <div id="reader-sel-bar" class="reader-sel-bar hidden" onclick="event.stopPropagation()">
         <button type="button" class="sel-btn primary" onclick="GranthalayReader.translateSelected()">🌐 अनुवाद</button>
@@ -150,6 +167,9 @@
       <!-- Audiobook TTS Docked Mini-Player -->
       <div id="reader-tts-bar" class="reader-tts-bar hidden" onclick="event.stopPropagation()"></div>
 
+      <!-- Auto-Scroll Docked Mini-Player -->
+      <div id="reader-autoscroll-bar" class="reader-autoscroll-bar hidden" onclick="event.stopPropagation()"></div>
+
       <!-- Bottom Reader Controls -->
       <footer class="reader-bottombar">
         <div class="rb-progress-row">
@@ -161,11 +181,11 @@
           <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openContentsDrawer('toc')"><span>☰</span><small>अनुक्रमणिका</small></button>
           <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openSearchSheet()"><span>🔍</span><small>शोध</small></button>
           <button type="button" class="rb-tool-btn" onclick="GranthalayReader.toggleTtsBar()"><span>🎧</span><small>ऑडिओ</small></button>
-          <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openAppearanceSheet()"><span>Aa</span><small>फॉन्ट व थीम</small></button>
+          <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openAppearanceSheet('theme')"><span>Aa</span><small>फॉन्ट व साधने</small></button>
         </div>
       </footer>
 
-      <!-- Always-Reachable Floating Menu Pill & Mini Page Indicator (visible when chrome is hidden) -->
+      <!-- Always-Reachable Floating Menu Pill & Mini Page Indicator -->
       <button type="button" id="reader-floating-pill" class="reader-floating-pill hidden" title="मेनू व सेटिंग्ज उघडा" onclick="event.stopPropagation();GranthalayReader.showChrome()">⚙️ मेनू</button>
       <div id="reader-mini-page" class="reader-mini-page hidden">पान 1/1</div>
 
@@ -204,14 +224,15 @@
     <!-- Hidden File Pickers -->
     <input type="file" id="input-add-book" accept=".epub,.pdf,.txt,.md,.html,.htm,application/epub+zip,application/pdf,text/plain" multiple class="hidden" />
     <input type="file" id="input-import-backup" accept=".json,application/json" class="hidden" />
+    <input type="file" id="input-import-font" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,application/octet-stream" class="hidden" />
   </div>
 
-  <!-- Optional offline bundled libraries (populated automatically in APK build; graceful fallback on web) -->
   <script src="./storage.js"></script>
   <script src="./zip_epub.js"></script>
   <script src="./translator.js"></script>
   <script src="./tts_engine.js"></script>
   <script src="./page_curl.js"></script>
+  <script src="./reading_tools.js"></script>
   <script src="./reader.js"></script>
   <script src="./app.js"></script>
 </body>
