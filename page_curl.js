@@ -1,13 +1,13 @@
 /* ============================================================================
-   ग्रंथालय (Granthalay) — Realistic 3D Corner Page Curl & Soft Paper Sound
-   (page_curl.js — v1.1)
-   - True geometric diagonal corner curl (Flipleaf / Heyzine / Apple Books style)
-   - Supports BOTH Next Page (right->left curl) & Prev Page (left->right uncurl)
-   - Live 60 FPS finger-follow interactive drag + spring cancel / smooth finish
-   - Ultra-soft synthesized Web Audio API paper rustle (100% offline, default low)
+   ग्रंथालय (Granthalay) — Realistic 3D Corner Page Curl, Native Soft Sound & Haptic
+   (page_curl.js — v1.2)
+   - True geometric diagonal corner curl (Flipleaf / Apple Books style)
+   - Native Android SoundPool silky paper rustle (zero WebView autoplay blocks!)
+     + properly gain-calibrated Web Audio API fallback for browsers
+   - Native Android gentle haptic vibration (16ms light tap) with ON/OFF toggle
    ============================================================================ */
 (function () {
-  // ===== 1. ULTRA-SOFT SYNTHESIZED PAPER TURN SOUND (WEB AUDIO API) =====
+  // ===== 1. SOFT PAPER TURN SOUND (NATIVE ANDROID SOUNDPOOL + WEB AUDIO FALLBACK) =====
   let _audioCtx = null;
   let _noiseBuf = null;
 
@@ -20,18 +20,22 @@
     }
     if (!_noiseBuf && _audioCtx) {
       const sr = _audioCtx.sampleRate;
-      const len = Math.floor(sr * 0.36);
+      const len = Math.floor(sr * 0.32);
       const buf = _audioCtx.createBuffer(1, len, sr);
       const data = buf.getChannelData(0);
-      let b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+      let b0 = 0, b1 = 0, b2 = 0, peak = 0.001;
       for (let i = 0; i < len; i++) {
         const w = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + w * 0.029;
-        b1 = 0.985 * b1 + w * 0.032;
-        b2 = 0.950 * b2 + w * 0.048;
-        b3 = 0.850 * b3 + w * 0.090;
-        data[i] = (b0 + b1 + b2 + b3 + w * 0.13) * 0.42;
+        b0 = 0.96 * b0 + w * 0.08;
+        b1 = 0.88 * b1 + w * 0.14;
+        b2 = 0.70 * b2 + w * 0.22;
+        const v = b0 + b1 + b2 + w * 0.18;
+        data[i] = v;
+        if (Math.abs(v) > peak) peak = Math.abs(v);
       }
+      // Normalize buffer cleanly to 0.92 peak so volume slider works accurately
+      const norm = 0.92 / peak;
+      for (let i = 0; i < len; i++) data[i] *= norm;
       _noiseBuf = buf;
     }
     return _audioCtx;
@@ -41,58 +45,71 @@
     try {
       const prefs = window.GranthalayDB ? window.GranthalayDB.getPrefsSync() : {};
       if (prefs.flipSound === false) return;
-      // Default very soft (0.14 = 14%) as requested
-      const volPref = typeof prefs.flipSoundVol === 'number' ? prefs.flipSoundVol : 0.14;
-      const vol = Math.max(0.015, Math.min(0.48, volPref * (volumeScale || 1)));
+      const volPref = typeof prefs.flipSoundVol === 'number' ? prefs.flipSoundVol : 0.35;
+      const vol = Math.max(0.05, Math.min(1.0, volPref * (volumeScale || 1)));
 
+      // 1. Prefer Native Android SoundPool (100% reliable, instant, zero autoplay blocks!)
+      if (window.AndroidNative && typeof window.AndroidNative.playPageSound === 'function') {
+        try {
+          window.AndroidNative.playPageSound(vol);
+          return;
+        } catch (_) {}
+      }
+
+      // 2. Web Audio API fallback (properly gain-calibrated for browser speakers)
       const ctx = ensureAudioCtx();
       if (!ctx || !_noiseBuf) return;
-
       const now = ctx.currentTime;
 
-      // Layer A: Delicate paper sweep rustle (1100Hz -> 2350Hz -> 820Hz)
       const src = ctx.createBufferSource();
       src.buffer = _noiseBuf;
 
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.setValueAtTime(540, now);
+      hp.frequency.setValueAtTime(620, now);
 
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.Q.setValueAtTime(1.2, now);
-      bp.frequency.setValueAtTime(1100, now);
-      bp.frequency.exponentialRampToValueAtTime(2350, now + 0.085);
-      bp.frequency.exponentialRampToValueAtTime(820, now + 0.23);
+      bp.Q.setValueAtTime(0.85, now);
+      bp.frequency.setValueAtTime(1250, now);
+      bp.frequency.exponentialRampToValueAtTime(2400, now + 0.08);
+      bp.frequency.exponentialRampToValueAtTime(920, now + 0.21);
 
+      // Makeup gain (~2.2x) compensates for bandpass attenuation while staying silky & gentle
+      const outVol = Math.min(0.95, vol * 1.15);
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(vol * 0.52, now + 0.035);
-      gain.gain.linearRampToValueAtTime(vol, now + 0.095);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      gain.gain.linearRampToValueAtTime(outVol * 0.65, now + 0.03);
+      gain.gain.linearRampToValueAtTime(outVol, now + 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
 
       src.connect(hp);
       hp.connect(bp);
       bp.connect(gain);
       gain.connect(ctx.destination);
       src.start(now);
-      src.stop(now + 0.26);
-
-      // Layer B: Soft paper settle whisper (~170ms)
-      const src2 = ctx.createBufferSource();
-      src2.buffer = _noiseBuf;
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(920, now + 0.14);
-      const gain2 = ctx.createGain();
-      gain2.gain.setValueAtTime(0.0001, now + 0.14);
-      gain2.gain.linearRampToValueAtTime(vol * 0.26, now + 0.18);
-      gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
-      src2.connect(lp);
-      lp.connect(gain2);
-      gain2.connect(ctx.destination);
-      src2.start(now + 0.14, 0.05, 0.13);
+      src.stop(now + 0.25);
     } catch (_) {}
+  }
+
+  function triggerHaptic(forceTest) {
+    try {
+      const prefs = window.GranthalayDB ? window.GranthalayDB.getPrefsSync() : {};
+      if (!forceTest && prefs.flipVibrate === false) return;
+
+      if (window.AndroidNative && typeof window.AndroidNative.vibrate === 'function') {
+        window.AndroidNative.vibrate(16);
+        return;
+      }
+      if (navigator.vibrate) {
+        navigator.vibrate(14);
+      }
+    } catch (_) {}
+  }
+
+  function playFeedback(volumeScale) {
+    playSoftPageSound(volumeScale);
+    triggerHaptic(false);
   }
 
   document.addEventListener('touchstart', () => { try { ensureAudioCtx(); } catch (_) {} }, { once: true, passive: true });
@@ -165,7 +182,6 @@
         edgeStroke: 'rgba(245, 215, 170, 0.26)'
       };
     }
-    // AMOLED dark theme — rich matte graphite paper backside so the 3D curl pops cleanly!
     return {
       pageBg: '#000000',
       backBg: '#1d2230',
@@ -228,7 +244,7 @@
       const cvs = document.getElementById('reader-pdf-canvas');
       if (!cvs) return document.createElement('div');
       const wrap = document.createElement('div');
-      wrap.style.cssText = 'width:100%;height:100%;display:flex;align-items:flex-start;justify-content:center;padding-top:54px;background:' + _colors.pageBg;
+      wrap.style.cssText = 'width:100%;height:100%;display:flex;align-items:flex-start;justify-content:center;padding-top:26px;background:' + _colors.pageBg;
       const img = document.createElement('img');
       img.src = cvs.toDataURL('image/jpeg', 0.80);
       img.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;display:block;';
@@ -255,7 +271,6 @@
     const theme = (window.GranthalayDB && window.GranthalayDB.getPrefsSync().theme) || 'amoled';
     _colors = getThemePaperColors(theme);
 
-    // Align overlay exactly over the active reading stage
     _layer.style.top = (rect.top - vpRect.top) + 'px';
     _layer.style.left = (rect.left - vpRect.left) + 'px';
     _layer.style.width = _W + 'px';
@@ -281,7 +296,6 @@
   function drawCurlFrame(px, py) {
     if (!_active || !_frontClip || !_backClip || !_fxCtx) return;
 
-    // Physical spine constraints (left edge x=0)
     const dx0 = px;
     const dy0 = py - _H;
     const r0 = Math.hypot(dx0, dy0);
@@ -329,7 +343,6 @@
     _frontClip.style.clipPath = polyToCss(frontPoly);
     _backClip.style.clipPath = polyToCss(backPoly);
 
-    // Exact 2D affine reflection matrix for mirrored backside text
     const a = 1 - 2 * nx * nx;
     const b = -2 * nx * ny;
     const c = -2 * nx * ny;
@@ -342,7 +355,6 @@
     const curlSpan = Math.max(24, distCP * 0.5);
     const progress = Math.min(1, distCP / (_W * 1.95));
 
-    // Pass 1: Cast Shadow on Revealed Underneath Page
     if (peeledPoly.length >= 3) {
       ctx.save();
       ctx.beginPath();
@@ -361,7 +373,6 @@
       ctx.restore();
     }
 
-    // Pass 2: Soft Drop Shadow cast by lifted flap onto Front Page
     if (backPoly.length >= 3 && frontPoly.length >= 3) {
       ctx.save();
       ctx.beginPath();
@@ -392,7 +403,6 @@
       ctx.restore();
     }
 
-    // Pass 3: 3D Cylindrical Roll Lighting + Crisp Edge Rim on Curled Flap
     if (backPoly.length >= 3) {
       ctx.save();
       ctx.beginPath();
@@ -436,7 +446,7 @@
   function animateArc(tStart, tEnd, durationMs, onDone) {
     if (_rafId) { cancelAnimationFrame(_rafId); _rafId = null; }
     const startTs = performance.now();
-    const dur = Math.max(160, durationMs || 460);
+    const dur = Math.max(160, durationMs || 440);
 
     function step(now) {
       if (!_active) return;
@@ -468,7 +478,7 @@
     const ex = completeTurn ? -_W * 0.99 : _W;
     const ey = _H;
     const startTs = performance.now();
-    const dur = Math.max(160, durationMs || 320);
+    const dur = Math.max(160, durationMs || 300);
 
     function step(now) {
       if (!_active) return;
@@ -492,8 +502,9 @@
   const PageCurl = {
     isActive: () => _active,
     playSoftPageSound,
+    triggerHaptic,
+    playFeedback,
 
-    // Automatic full-turn 3D corner curl on Tap (direction: 'next' | 'prev')
     animateTurn(direction, snapshotEl, isPdfCanvas, onSwitchUnderneath, onComplete) {
       const layer = ensureOverlayDom();
       if (!layer || !snapshotEl) {
@@ -507,7 +518,7 @@
       layer.classList.remove('hidden');
       _active = true;
 
-      playSoftPageSound(1.0);
+      playFeedback(1.0);
 
       if (direction === 'next') {
         _underHold.classList.add('hidden');
@@ -515,21 +526,19 @@
         setCurlingPage(snapshotEl, isPdfCanvas);
         drawCurlFrame(_W - 4, _H - 2);
         if (onSwitchUnderneath) onSwitchUnderneath();
-        animateArc(0.02, 1.0, 470, onComplete);
+        animateArc(0.02, 1.0, 440, onComplete);
       } else {
-        // Previous page uncurls from left back over the current page!
         _underHold.style.background = _colors.pageBg;
         _underHold.innerHTML = '';
         _underHold.appendChild(cloneSnapshotNode(snapshotEl, isPdfCanvas));
         _underHold.classList.remove('hidden');
 
-        // Switch live DOM to Previous Page so we can clone it onto the uncurling leaf
         const maybePromise = onSwitchUnderneath ? onSwitchUnderneath() : null;
         const startUncurl = () => {
           const liveHost = isPdfCanvas ? document.getElementById('reader-pdf-canvas-box') : document.getElementById('reader-columns');
           if (liveHost) setCurlingPage(liveHost, isPdfCanvas);
           drawCurlFrame(-_W * 0.96, _H - 6);
-          animateArc(0.98, 0.0, 460, onComplete);
+          animateArc(0.98, 0.0, 430, onComplete);
         };
         if (maybePromise && typeof maybePromise.then === 'function') {
           maybePromise.then(() => requestAnimationFrame(startUncurl));
@@ -539,7 +548,6 @@
       }
     },
 
-    // Interactive finger-follow drag (for Next page right->left drag)
     startInteractiveNext(snapshotEl, isPdfCanvas, onSwitchUnderneath) {
       const layer = ensureOverlayDom();
       if (!layer || !snapshotEl) return false;
@@ -564,8 +572,8 @@
 
     finishInteractiveDrag(commitTurn, onDone) {
       if (!_active) { if (onDone) onDone(); return; }
-      if (commitTurn) playSoftPageSound(0.92);
-      animateFromCurrentPoint(commitTurn, commitTurn ? 300 : 220, onDone);
+      if (commitTurn) playFeedback(0.95);
+      animateFromCurrentPoint(commitTurn, commitTurn ? 290 : 210, onDone);
     },
 
     cancel: endSession

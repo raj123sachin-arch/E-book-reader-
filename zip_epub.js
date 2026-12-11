@@ -516,74 +516,148 @@
       cover = generateCoverDataUrl(title, author, 'PDF');
     }
 
-    // Extract text per page (for Sharp Text Reflow, Translation, Search & TTS)
+    // Extract text per page (1 PDF page = 1 exact chapter so slider & page count match 100%!)
     const chapters = [];
     let totalExtractedChars = 0;
-    const pagesPerChunk = numPages > 80 ? 5 : 1; // Keep chapters crisp and fast
 
-    for (let startP = 1; startP <= numPages; startP += pagesPerChunk) {
-      const endP = Math.min(numPages, startP + pagesPerChunk - 1);
-      if (onStatus) onStatus(`PDF मजकूर तपासत आहे... (पान ${startP}/${numPages})`);
+    for (let p = 1; p <= numPages; p++) {
+      if (onStatus && (p === 1 || p % 5 === 0 || p === numPages)) {
+        onStatus(`PDF मजकूर तयार करत आहे... (पान ${p}/${numPages})`);
+      }
       const pBlocks = [];
       let pIdx = 0;
-      let chunkPlain = '';
+      let pagePlain = '';
 
-      for (let p = startP; p <= endP; p++) {
-        try {
-          const page = await pdf.getPage(p);
-          const tc = await page.getTextContent();
-          let lastY = null;
-          let curLine = '';
-          const lines = [];
-          for (const it of tc.items) {
-            const str = it.str || '';
-            const y = it.transform ? Math.round(it.transform[5]) : null;
-            if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
-              if (curLine.trim()) lines.push(curLine.trim());
-              curLine = str;
-            } else {
-              curLine += (curLine && !curLine.endsWith(' ') && !str.startsWith(' ') ? ' ' : '') + str;
-            }
-            if (y !== null) lastY = y;
-          }
-          if (curLine.trim()) lines.push(curLine.trim());
+      try {
+        const page = await pdf.getPage(p);
+        const tc = await page.getTextContent();
 
-          // Merge wrapped lines into readable paragraphs
-          let para = '';
-          const paras = [];
-          for (const ln of lines) {
-            if (!para) { para = ln; continue; }
-            if (/[.!?।:]$/.test(para) || ln.length < 36) {
-              paras.push(para);
-              para = ln;
-            } else {
-              para += ' ' + ln;
+        // Group text items by visual Y-row (sorted top-to-bottom, left-to-right)
+        const rawItems = (tc.items || [])
+          .filter((it) => it && typeof it.str === 'string' && it.str.length > 0)
+          .map((it) => ({
+            str: it.str,
+            x: it.transform ? it.transform[4] : 0,
+            y: it.transform ? it.transform[5] : 0,
+            h: Math.abs(it.transform ? it.transform[3] : 12) || 12,
+            w: Number(it.width) || 0
+          }));
+
+        // Build visual rows (tolerance 4px vertically)
+        const rows = [];
+        for (const it of rawItems) {
+          let row = null;
+          for (let r = rows.length - 1; r >= Math.max(0, rows.length - 6); r--) {
+            if (Math.abs(rows[r].y - it.y) <= Math.max(4, it.h * 0.42)) {
+              row = rows[r];
+              break;
             }
           }
-          if (para) paras.push(para);
+          if (!row) {
+            row = { y: it.y, h: it.h, items: [] };
+            rows.push(row);
+          }
+          row.items.push(it);
+        }
 
-          if (paras.length > 0) {
-            if (pagesPerChunk > 1) {
-              pBlocks.push(`<h4 class="gr-h gr-pdf-page-tag">पान ${p}</h4>`);
-            }
-            for (const pr of paras) {
-              const clean = pr.replace(/\s+/g, ' ').trim();
-              if (clean) {
-                totalExtractedChars += clean.length;
-                chunkPlain += clean + ' ';
-                pBlocks.push(`<p class="gr-p" data-p="${pIdx++}">${escHtml(clean)}</p>`);
+        // Sort rows top-to-bottom (higher Y first in PDF coordinates)
+        rows.sort((a, b) => b.y - a.y);
+
+        const lineObjs = [];
+        for (const row of rows) {
+          row.items.sort((a, b) => a.x - b.x);
+          let txt = '';
+          let prevEndX = null;
+          let wideGaps = 0;
+          for (const it of row.items) {
+            const piece = it.str;
+            if (prevEndX !== null) {
+              const xGap = it.x - prevEndX;
+              if (xGap > Math.max(22, it.h * 2.1)) {
+                txt += '  |  ';
+                wideGaps++;
+              } else if (xGap > 1.5 && !txt.endsWith(' ') && !piece.startsWith(' ')) {
+                txt += ' ';
               }
             }
+            txt += piece;
+            prevEndX = it.x + (it.w || piece.length * (it.h * 0.48));
           }
-        } catch (_) {}
-      }
+          const cleanLine = txt.replace(/[ \t]{2,}/g, (m) => m.includes('|') ? m : ' ').trim();
+          if (!cleanLine) continue;
+          // Skip lone page number footer if it's just digits matching page number at very bottom
+          if (/^\d{1,4}$/.test(cleanLine) && row.y < 68) continue;
+          lineObjs.push({ text: cleanLine, y: row.y, h: row.h, isTableRow: wideGaps > 0 });
+        }
 
-      const chapTitle = startP === endP ? `पान ${startP}` : `पान ${startP}–${endP}`;
+        // Calculate median vertical line spacing on this page
+        const gaps = [];
+        for (let i = 1; i < lineObjs.length; i++) {
+          const g = lineObjs[i - 1].y - lineObjs[i].y;
+          if (g > 4 && g < 60) gaps.push(g);
+        }
+        gaps.sort((a, b) => a - b);
+        const medGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 16;
+
+        // Merge wrapped lines into proper paragraphs using REAL vertical spacing (never cutting short ending lines!)
+        const blocks = [];
+        let curPara = '';
+        let prevObj = null;
+
+        function pushPara() {
+          if (curPara.trim()) {
+            blocks.push({ type: 'p', text: curPara.replace(/\s+/g, ' ').trim() });
+            curPara = '';
+          }
+        }
+
+        for (const obj of lineObjs) {
+          if (obj.isTableRow) {
+            pushPara();
+            blocks.push({ type: 'table', text: obj.text });
+            prevObj = obj;
+            continue;
+          }
+
+          if (!curPara) {
+            curPara = obj.text;
+            prevObj = obj;
+            continue;
+          }
+
+          const yGap = prevObj ? (prevObj.y - obj.y) : medGap;
+          const isBullet = /^([*•\-–—]|\d+[.)])\s+/.test(obj.text);
+          const isBigGap = yGap > medGap * 1.38;
+          const prevWasHeading = prevObj && prevObj.text.length < 52 && !/[.!?।,:;]$/.test(prevObj.text) && yGap > medGap * 1.15;
+
+          if (isBullet || isBigGap || prevWasHeading) {
+            pushPara();
+            curPara = obj.text;
+          } else if (curPara.endsWith('-') && !curPara.endsWith(' -')) {
+            curPara = curPara.slice(0, -1) + obj.text;
+          } else {
+            curPara += ' ' + obj.text;
+          }
+          prevObj = obj;
+        }
+        pushPara();
+
+        for (const blk of blocks) {
+          totalExtractedChars += blk.text.length;
+          pagePlain += blk.text + ' ';
+          if (blk.type === 'table') {
+            pBlocks.push(`<p class="gr-p gr-table-row" data-p="${pIdx++}">${escHtml(blk.text)}</p>`);
+          } else {
+            pBlocks.push(`<p class="gr-p" data-p="${pIdx++}">${escHtml(blk.text)}</p>`);
+          }
+        }
+      } catch (_) {}
+
       chapters.push({
-        title: chapTitle,
-        startPage: startP,
+        title: `पान ${p}`,
+        startPage: p,
         html: pBlocks.join('\n') || `<p class="gr-p gr-muted-note">या पानावर स्कॅन केलेली प्रतिमा आहे. स्पष्ट पाहण्यासाठी वरून "मूळ पान (Canvas)" मोड निवडा.</p>`,
-        text: chunkPlain.trim()
+        text: pagePlain.trim()
       });
     }
 

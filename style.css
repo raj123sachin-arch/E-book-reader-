@@ -1351,3 +1351,44 @@ mark.gr-hl-pink   { background: rgba(246, 152, 188, 0.36); }
   top: auto !important;
   bottom: calc(82px + env(safe-area-inset-bottom)) !important;
 }
+
+
+/* ============================================================================
+   v1.2: ZERO-CLIP EXACT-PIXEL COLUMNS, SAFE MARGINS & PDF TABLE STYLING
+   ============================================================================ */
+.reader-viewport {
+  padding-top: calc(18px + env(safe-area-inset-top)) !important;
+  padding-bottom: calc(30px + env(safe-area-inset-bottom)) !important;
+}
+.reader-columns {
+  padding: 0 !important;
+  box-sizing: border-box;
+}
+.reader-columns .gr-chapter-wrap > * {
+  padding-left: var(--r-margin-x);
+  padding-right: var(--r-margin-x);
+}
+.reader-columns .gr-quote {
+  margin-left: var(--r-margin-x);
+  margin-right: var(--r-margin-x);
+  padding: 10px 14px;
+}
+.reader-columns .gr-dual-trans {
+  margin-left: var(--r-margin-x);
+  margin-right: var(--r-margin-x);
+  padding: 9px 12px;
+}
+.gr-p {
+  orphans: 1;
+  widows: 1;
+  break-inside: auto;
+  -webkit-column-break-inside: auto;
+}
+.gr-table-row {
+  font-size: 0.90em;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  background: rgba(128, 128, 128, 0.08);
+  border-radius: 6px;
+}

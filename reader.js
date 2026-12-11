@@ -1,10 +1,10 @@
 /* ============================================================================
-   ग्रंथालय (Granthalay) — Core E-Book Reader Engine (reader.js — v1.1)
-   - Sharp Vector Typography (14-36px), 4 Themes, Real 3D Page Curl / Slide / Scroll
-   - Interactive finger-follow 3D curl + ultra-soft offline page-turn sound
-   - Always-reachable Settings/Menu pill + Android Hardware Back Button support
+   ग्रंथालय (Granthalay) — Core E-Book Reader Engine (reader.js — v1.2)
+   - Zero-Clip Exact-Pixel Column Pagination + Auto-Hide Chrome on Page Flip
+   - Whole-Book Global Page Slider (1..totalPages for PDF & EPUB — never resets!)
+   - Strict Vertical-Only Left-Edge Brightness Gesture (with ON/OFF toggle)
+   - Real 3D Diagonal Paper Curl + Native Soft Paper Sound + Gentle Haptic Toggle
    - PDF HiDPI Canvas Mode + Sharp Text Reflow Switch
-   - Left-Edge Brightness Swipe Gesture
    - Tap-to-Translate + One-Tap Word Mode + Dual-View Paragraph Translation
    - Highlights (4 colors) + Notes + Bookmarks + TOC + Full-Book Search + Export
    ============================================================================ */
@@ -27,15 +27,24 @@
   let _selContext = '';
   let _isFlipping = false;
   let _saveTimer = null;
+  let _sliderSeekTimer = null;
   let _ttsBarOpen = false;
   let _searchResults = [];
+
+  // Whole-book global page map (so bottom slider spans the ENTIRE book smoothly)
+  let _chapPageCounts = [];
+  let _chapPageMeasured = [];
+  let _globalTotalPages = 1;
+  let _globalCurPage = 1;
 
   // Touch gesture & live 3D drag state
   let _tStartX = 0;
   let _tStartY = 0;
   let _tStartTime = 0;
+  let _brightnessEdgeCandidate = false;
   let _brightnessGesture = false;
   let _brightnessStartVal = 100;
+  let _brightnessStartY = 0;
   let _brightnessHudTimer = null;
   let _liveDragActive = false;
   let _liveDragOrigPage = 0;
@@ -55,8 +64,12 @@
       sans: '"Plus Jakarta Sans", "Noto Sans Devanagari", -apple-system, Roboto, sans-serif',
       mono: '"Google Sans Code", ui-monospace, Menlo, Consolas, monospace'
     };
-    root.style.setProperty('--r-font-size', (p.fontSize || 20) + 'px');
-    root.style.setProperty('--r-line-height', String(p.lineHeight || 1.72));
+    const fs = Number(p.fontSize || 20);
+    const lh = Number(p.lineHeight || 1.72);
+    const linePx = Math.round(fs * lh);
+
+    root.style.setProperty('--r-font-size', fs + 'px');
+    root.style.setProperty('--r-line-height', linePx + 'px');
     root.style.setProperty('--r-margin-x', (p.marginX || 20) + 'px');
     root.style.setProperty('--r-font-family', fontMap[p.fontFamily] || fontMap.serif);
     root.style.setProperty('--r-font-weight', p.fontBold ? '600' : '400');
@@ -84,7 +97,7 @@
         hud.textContent = `☀️ उजेड ${b}%`;
         hud.classList.remove('hidden');
         clearTimeout(_brightnessHudTimer);
-        _brightnessHudTimer = setTimeout(() => hud.classList.add('hidden'), 950);
+        _brightnessHudTimer = setTimeout(() => hud.classList.add('hidden'), 900);
       }
     }
   }
@@ -105,6 +118,86 @@
     if (miniPage) miniPage.classList.toggle('hidden', _chromeVisible);
   }
 
+  // ===== WHOLE-BOOK GLOBAL PAGE MAP (PDF + EPUB + TXT) =====
+  function initBookPageMap() {
+    if (!_book || !Array.isArray(_book.chapters)) {
+      _chapPageCounts = [1];
+      _chapPageMeasured = [false];
+      _globalTotalPages = 1;
+      _globalCurPage = 1;
+      return;
+    }
+    const p = window.GranthalayDB.getPrefsSync();
+    const fs = Number(p.fontSize || 20);
+    // Rough initial chars per phone screen (auto-calibrated once current chapter renders!)
+    const estCharsPerScreen = Math.max(320, Math.round(1150 * Math.pow(18 / fs, 1.75)));
+    _chapPageCounts = _book.chapters.map((ch) => {
+      const len = (ch && ch.text ? ch.text.length : 0);
+      return Math.max(1, Math.round(len / estCharsPerScreen));
+    });
+    _chapPageMeasured = _book.chapters.map(() => false);
+    recomputeGlobalPageStats();
+  }
+
+  function getPdfChapterRange(chapIdx) {
+    if (!_book || _book.format !== 'pdf') return { start: chapIdx + 1, end: chapIdx + 1, span: 1 };
+    const ch = _book.chapters[chapIdx];
+    const nextCh = _book.chapters[chapIdx + 1];
+    const start = (ch && typeof ch.startPage === 'number') ? ch.startPage : (chapIdx + 1);
+    const totalPdf = Math.max(_book.chapters.length, _book.totalPages || _book.chapters.length);
+    const end = (nextCh && typeof nextCh.startPage === 'number')
+      ? Math.max(start, nextCh.startPage - 1)
+      : (chapIdx === _book.chapters.length - 1 ? totalPdf : start);
+    return { start, end, span: Math.max(1, end - start + 1) };
+  }
+
+  function recomputeGlobalPageStats() {
+    if (!_book) return;
+
+    // For PDF books (both Canvas and Reflow, old 5-page chunks or new 1-page chapters):
+    // Always show exact REAL PDF page count (1 .. book.totalPages)!
+    if (_book.format === 'pdf' && (_book.totalPages || 0) > 0) {
+      const totalPdf = Math.max(1, _book.totalPages);
+      _globalTotalPages = totalPdf;
+      if (isPdfCanvasActive()) {
+        _globalCurPage = Math.max(1, Math.min(totalPdf, _pdfPage || 1));
+      } else {
+        const rng = getPdfChapterRange(_chapterIdx);
+        const subOffset = Math.floor((_pageIdx / Math.max(1, _totalPages)) * rng.span);
+        _globalCurPage = Math.max(1, Math.min(totalPdf, rng.start + subOffset));
+      }
+      return;
+    }
+
+    // For EPUB & TXT books: calibrate unmeasured chapters from current chapter's exact density
+    if (_chapPageCounts.length !== _book.chapters.length) {
+      initBookPageMap();
+      return;
+    }
+    _chapPageCounts[_chapterIdx] = Math.max(1, _totalPages);
+    _chapPageMeasured[_chapterIdx] = true;
+
+    const curLen = (_book.chapters[_chapterIdx]?.text || '').length;
+    if (curLen >= 350 && _totalPages >= 1) {
+      const realCharsPerPage = Math.max(240, Math.min(2800, curLen / _totalPages));
+      for (let i = 0; i < _book.chapters.length; i++) {
+        if (!_chapPageMeasured[i]) {
+          const l = (_book.chapters[i]?.text || '').length;
+          _chapPageCounts[i] = Math.max(1, Math.round(l / realCharsPerPage));
+        }
+      }
+    }
+
+    let total = 0;
+    let beforeCur = 0;
+    for (let i = 0; i < _chapPageCounts.length; i++) {
+      if (i < _chapterIdx) beforeCur += _chapPageCounts[i];
+      total += _chapPageCounts[i];
+    }
+    _globalTotalPages = Math.max(1, total);
+    _globalCurPage = Math.max(1, Math.min(_globalTotalPages, beforeCur + _pageIdx + 1));
+  }
+
   function scheduleProgressSave() {
     clearTimeout(_saveTimer);
     _saveTimer = setTimeout(() => saveProgressNow(), 400);
@@ -112,17 +205,15 @@
 
   async function saveProgressNow() {
     if (!_book) return;
-    let percent = 0;
+    recomputeGlobalPageStats();
+    const percent = Math.min(100, Math.max(0, Math.round((_globalCurPage / Math.max(1, _globalTotalPages)) * 100)));
+
     if (isPdfCanvasActive()) {
-      percent = Math.round((_pdfPage / Math.max(1, _book.totalPages || 1)) * 100);
       await window.GranthalayDB.updateBookProgress(_book.id, {
         pdfPage: _pdfPage,
-        percent: Math.min(100, Math.max(0, percent))
+        percent
       });
     } else {
-      const chapCount = Math.max(1, _book.chapters.length);
-      const chapFrac = (_pageIdx + 1) / Math.max(1, _totalPages);
-      percent = Math.round(((_chapterIdx + chapFrac) / chapCount) * 100);
       const scrollEl = $('reader-scroll-body');
       const scrollRatio = scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight
         ? scrollEl.scrollTop / (scrollEl.scrollHeight - scrollEl.clientHeight)
@@ -130,8 +221,9 @@
       await window.GranthalayDB.updateBookProgress(_book.id, {
         chapterIdx: _chapterIdx,
         pageIdx: _pageIdx,
+        pdfPage: _book.format === 'pdf' ? _globalCurPage : 1,
         scrollRatio,
-        percent: Math.min(100, Math.max(0, percent))
+        percent
       });
     }
     updateFooterInfo(percent);
@@ -139,37 +231,41 @@
 
   function updateFooterInfo(percentOverride) {
     if (!_book) return;
+    recomputeGlobalPageStats();
     const chapLabel = $('reader-footer-chap');
     const pageLabel = $('reader-footer-page');
     const miniPage = $('reader-mini-page');
     const slider = $('reader-progress-slider');
     const bmBtn = $('btn-reader-bookmark');
 
+    const total = Math.max(1, _globalTotalPages);
+    const cur = Math.max(1, Math.min(total, _globalCurPage));
+    const pct = typeof percentOverride === 'number' ? percentOverride : Math.round((cur / total) * 100);
+
     if (isPdfCanvasActive()) {
-      const total = Math.max(1, _book.totalPages || 1);
-      const pct = typeof percentOverride === 'number' ? percentOverride : Math.round((_pdfPage / total) * 100);
-      if (chapLabel) chapLabel.textContent = `मूळ PDF पान`;
-      if (pageLabel) pageLabel.textContent = `${_pdfPage} / ${total} (${pct}%)`;
-      if (miniPage) miniPage.textContent = `${_pdfPage}/${total} • ${pct}%`;
-      if (slider) { slider.min = 1; slider.max = total; slider.value = _pdfPage; }
+      if (chapLabel) chapLabel.textContent = `मूळ PDF पान ${cur}`;
+      const txt = `पान ${cur}/${total} • ${pct}%`;
+      if (pageLabel) pageLabel.textContent = txt;
+      if (miniPage) miniPage.textContent = txt;
     } else {
       const chap = _book.chapters[_chapterIdx];
-      const chapCount = Math.max(1, _book.chapters.length);
-      const pct = typeof percentOverride === 'number'
-        ? percentOverride
-        : Math.round(((_chapterIdx + ((_pageIdx + 1) / Math.max(1, _totalPages))) / chapCount) * 100);
-      if (chapLabel) chapLabel.textContent = chap ? chap.title : `प्रकरण ${_chapterIdx + 1}`;
-      const p = window.GranthalayDB.getPrefsSync();
-      const shortTxt = p.pageMode === 'scroll'
-        ? `प्रकरण ${_chapterIdx + 1}/${chapCount} • ${pct}%`
-        : `पान ${_pageIdx + 1}/${_totalPages} • ${pct}%`;
-      if (pageLabel) pageLabel.textContent = shortTxt;
-      if (miniPage) miniPage.textContent = shortTxt;
-      if (slider) {
-        slider.min = 0;
-        slider.max = Math.max(0, _totalPages - 1);
-        slider.value = Math.min(_pageIdx, Math.max(0, _totalPages - 1));
+      if (chapLabel) {
+        chapLabel.textContent = _book.format === 'pdf'
+          ? `PDF पान ${cur}`
+          : (chap ? chap.title : `प्रकरण ${_chapterIdx + 1}`);
       }
+      const subTag = (_book.format === 'pdf' && _totalPages > 1 && getPdfChapterRange(_chapterIdx).span === 1)
+        ? ` (${_pageIdx + 1}/${_totalPages})`
+        : '';
+      const txt = `पान ${cur}/${total}${subTag} • ${pct}%`;
+      if (pageLabel) pageLabel.textContent = txt;
+      if (miniPage) miniPage.textContent = txt;
+    }
+
+    if (slider) {
+      slider.min = 1;
+      slider.max = total;
+      slider.value = cur;
     }
 
     if (bmBtn) {
@@ -216,7 +312,7 @@
     }
   }
 
-  // --- Layout & Paginate Text Chapter ---
+  // --- Zero-Clip, Zero-Drift Exact Integer Column Pagination ---
   function layoutPaginated(targetPageIdx, animateDir) {
     const p = window.GranthalayDB.getPrefsSync();
     const stage = $('reader-stage');
@@ -240,21 +336,22 @@
     stage.classList.remove('hidden');
 
     const rect = stage.getBoundingClientRect();
-    const padX = Number(p.marginX || 20);
-    const colW = Math.max(220, Math.floor(rect.width - padX * 2));
-    const colH = Math.max(260, Math.floor(rect.height - 20));
-    const gap = Math.max(28, padX * 2);
+    const colW = Math.max(240, Math.floor(rect.width));
+    const colH = Math.max(260, Math.floor(rect.height));
 
-    _colStride = colW + gap;
-    scroller.style.padding = `10px ${padX}px`;
+    // ZERO padding & ZERO column-gap on the multi-column container!
+    // Horizontal margins live on inner block elements so stride === EXACTLY colW (zero clipping!)
+    _colStride = colW;
+    scroller.style.padding = '0px';
+    scroller.style.width = colW + 'px';
     scroller.style.height = colH + 'px';
     scroller.style.columnWidth = colW + 'px';
-    scroller.style.columnGap = gap + 'px';
+    scroller.style.columnGap = '0px';
     scroller.style.columnFill = 'auto';
-    scroller.style.width = rect.width + 'px';
 
+    // Exact column count from measured scrollWidth
     const rawW = scroller.scrollWidth;
-    _totalPages = Math.max(1, Math.round((rawW - padX * 2 + gap) / _colStride));
+    _totalPages = Math.max(1, Math.round(rawW / colW));
 
     if (targetPageIdx === 'last') {
       _pageIdx = _totalPages - 1;
@@ -278,7 +375,7 @@
   function run3DPageFlip(direction, onMidSwitch) {
     const p = window.GranthalayDB.getPrefsSync();
     if (p.pageMode === 'slide') {
-      if (window.PageCurl) window.PageCurl.playSoftPageSound(0.75);
+      if (window.PageCurl) window.PageCurl.playFeedback(0.85);
       onMidSwitch();
       return;
     }
@@ -437,10 +534,11 @@
     layoutPaginated(_pageIdx, false);
   }
 
-  // --- Navigation: Next / Prev Page ---
+  // --- Navigation: Next / Prev Page (Auto-hides chrome so bottom bar NEVER covers text!) ---
   function nextPage() {
     if (!_book || _isFlipping) return;
     hideSelectionPopups();
+    if (_chromeVisible) setChromeVisible(false);
 
     if (isPdfCanvasActive()) {
       if (_pdfPage < (_book.totalPages || 1)) {
@@ -476,6 +574,7 @@
   function prevPage() {
     if (!_book || _isFlipping) return;
     hideSelectionPopups();
+    if (_chromeVisible) setChromeVisible(false);
 
     if (isPdfCanvasActive()) {
       if (_pdfPage > 1) {
@@ -497,6 +596,65 @@
       });
     } else if (_chapterIdx > 0) {
       run3DPageFlip('prev', () => renderChapter(_chapterIdx - 1, 'last'));
+    }
+  }
+
+  // --- Jump Anywhere in Whole Book from Bottom Slider ---
+  function jumpToGlobalPage(targetPage) {
+    if (!_book) return;
+    const target = Math.max(1, Math.min(_globalTotalPages, Math.round(Number(targetPage) || 1)));
+
+    // 1. PDF Book (Canvas or Reflow)
+    if (_book.format === 'pdf' && (_book.totalPages || 0) > 0) {
+      if (isPdfCanvasActive()) {
+        renderPdfCanvasPage(target);
+        return;
+      }
+      // Find matching chapter containing real PDF page `target`
+      let foundChap = 0;
+      let subRatio = 0;
+      for (let i = 0; i < _book.chapters.length; i++) {
+        const rng = getPdfChapterRange(i);
+        if (target >= rng.start && target <= rng.end) {
+          foundChap = i;
+          subRatio = rng.span > 1 ? ((target - rng.start) / rng.span) : 0;
+          break;
+        }
+        if (target > rng.end) foundChap = i;
+      }
+      if (foundChap === _chapterIdx) {
+        const subPage = Math.floor(subRatio * _totalPages);
+        layoutPaginated(subPage, false);
+        scheduleProgressSave();
+      } else {
+        renderChapter(foundChap, 0).then(() => {
+          if (subRatio > 0 && _totalPages > 1) {
+            layoutPaginated(Math.min(_totalPages - 1, Math.floor(subRatio * _totalPages)), false);
+            scheduleProgressSave();
+          }
+        });
+      }
+      return;
+    }
+
+    // 2. EPUB / TXT Book (Map global page back to exact chapter & sub-page)
+    let acc = 0;
+    let targetChap = _book.chapters.length - 1;
+    let targetSub = 0;
+    for (let i = 0; i < _chapPageCounts.length; i++) {
+      const cnt = Math.max(1, _chapPageCounts[i]);
+      if (target <= acc + cnt) {
+        targetChap = i;
+        targetSub = Math.max(0, target - acc - 1);
+        break;
+      }
+      acc += cnt;
+    }
+    if (targetChap === _chapterIdx) {
+      layoutPaginated(targetSub, false);
+      scheduleProgressSave();
+    } else {
+      renderChapter(targetChap, targetSub);
     }
   }
 
@@ -646,7 +804,7 @@
     window.GranthalayApp.toast(note ? 'हायलाईट आणि टीप सेव्ह झाली!' : 'हायलाईट सेव्ह झाले!');
   }
 
-  // --- Touch, Live Interactive 3D Curl Drag & Click Binding ---
+  // --- Touch, Live Interactive 3D Curl Drag, Strict Vertical Brightness & Click Binding ---
   function bindViewportGestures() {
     const area = $('reader-viewport');
     if (!area || area.dataset.bound) return;
@@ -656,11 +814,14 @@
       if (e.touches.length !== 1 || _isFlipping) return;
       if (e.target.closest('.pdf-zoom-bar, .scroll-chap-nav')) return;
       const t = e.touches[0];
+      const prefs = window.GranthalayDB.getPrefsSync();
       _tStartX = t.clientX;
       _tStartY = t.clientY;
       _tStartTime = Date.now();
-      _brightnessGesture = _tStartX < 38;
-      _brightnessStartVal = window.GranthalayDB.getPrefsSync().brightness ?? 100;
+      _brightnessEdgeCandidate = (prefs.brightnessSwipe !== false) && (_tStartX < 28);
+      _brightnessGesture = false;
+      _brightnessStartVal = prefs.brightness ?? 100;
+      _brightnessStartY = t.clientY;
       _liveDragActive = false;
     }, { passive: true });
 
@@ -670,12 +831,19 @@
       const dx = t.clientX - _tStartX;
       const dy = t.clientY - _tStartY;
 
-      // 1. Left-edge vertical brightness swipe
-      if (_brightnessGesture) {
-        if (Math.abs(dy) > 12) {
-          const nextB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal - dy * 0.35)));
-          applyBrightness(nextB, true);
+      // 1. Strict vertical-only left-edge brightness swipe (never fires on horizontal page flips!)
+      if (_brightnessEdgeCandidate && !_brightnessGesture) {
+        if (Math.abs(dx) > 12) {
+          _brightnessEdgeCandidate = false;
+        } else if (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx) * 2.4) {
+          _brightnessGesture = true;
+          _brightnessStartY = t.clientY;
         }
+      }
+      if (_brightnessGesture) {
+        const bdy = t.clientY - _brightnessStartY;
+        const nextB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal - bdy * 0.35)));
+        applyBrightness(nextB, true);
         return;
       }
 
@@ -685,6 +853,7 @@
         if (!_liveDragActive && dx < -18 && Math.abs(dx) > Math.abs(dy) * 1.25 && _pageIdx < _totalPages - 1) {
           const sel = window.getSelection ? window.getSelection().toString().trim() : '';
           if (!sel) {
+            if (_chromeVisible) setChromeVisible(false);
             const colHost = $('reader-columns');
             _liveDragOrigPage = _pageIdx;
             if (window.PageCurl.startInteractiveNext(colHost, false, () => {
@@ -711,20 +880,20 @@
       const dy = endY - _tStartY;
       const dt = Math.max(1, Date.now() - _tStartTime);
 
+      _brightnessEdgeCandidate = false;
       if (_brightnessGesture) {
         _brightnessGesture = false;
-        if (Math.abs(dy) > 14) {
-          const finalB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal - dy * 0.35)));
-          window.GranthalayDB.savePrefs({ brightness: finalB });
-          _suppressNextClick = true;
-          return;
-        }
+        const bdy = endY - _brightnessStartY;
+        const finalB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal - bdy * 0.35)));
+        window.GranthalayDB.savePrefs({ brightness: finalB });
+        _suppressNextClick = true;
+        return;
       }
 
       if (_liveDragActive) {
         _liveDragActive = false;
         const velocity = Math.abs(dx) / dt;
-        const commit = (dx < -(window.innerWidth * 0.24)) || (dx < -45 && velocity > 0.38);
+        const commit = (dx < -(window.innerWidth * 0.22)) || (dx < -45 && velocity > 0.36);
         _isFlipping = true;
         window.PageCurl.finishInteractiveDrag(commit, () => {
           _isFlipping = false;
@@ -741,7 +910,7 @@
 
       // Standard swipe for chapter boundary, prev page, slide mode, or PDF canvas
       const p = window.GranthalayDB.getPrefsSync();
-      if ((p.pageMode !== 'scroll' || isPdfCanvasActive()) && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25 && dt < 650) {
+      if ((p.pageMode !== 'scroll' || isPdfCanvasActive()) && Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.25 && dt < 650) {
         _suppressNextClick = true;
         if (dx < 0) nextPage();
         else prevPage();
@@ -756,7 +925,6 @@
       if (_isFlipping) return;
       if (e.target.closest('.pdf-zoom-bar, .scroll-chap-nav')) return;
 
-      // Click on highlight mark opens note/delete sheet
       const mark = e.target.closest('mark.gr-hl');
       if (mark && mark.dataset.hlId) {
         e.stopPropagation();
@@ -861,6 +1029,8 @@
       _pageIdx = prog.pageIdx || 0;
       _pdfPage = prog.pdfPage || 1;
 
+      initBookPageMap();
+
       window.GranthalayApp.showView('reader');
       const titleEl = $('reader-top-title');
       if (titleEl) titleEl.textContent = book.title;
@@ -877,7 +1047,8 @@
 
       applyThemeAndTypography();
       bindViewportGestures();
-      setChromeVisible(true);
+      // Start clean fullscreen (floating ⚙️ मेनू pill stays visible in top-right) so bottom bar NEVER hides text!
+      setChromeVisible(false);
       this.syncTopButtons();
 
       window.TTS.bindCallbacks({
@@ -941,13 +1112,16 @@
     prevPage,
 
     onSliderSeek(val) {
-      const n = Number(val) || 0;
-      if (isPdfCanvasActive()) {
-        renderPdfCanvasPage(n);
-      } else {
-        layoutPaginated(n, false);
-        scheduleProgressSave();
-      }
+      const target = Math.max(1, Math.min(_globalTotalPages, Math.round(Number(val) || 1)));
+      // Update label immediately while sliding
+      const pageLabel = $('reader-footer-page');
+      const pct = Math.round((target / Math.max(1, _globalTotalPages)) * 100);
+      if (pageLabel) pageLabel.textContent = `पान ${target}/${_globalTotalPages} • ${pct}%`;
+
+      clearTimeout(_sliderSeekTimer);
+      _sliderSeekTimer = setTimeout(() => {
+        jumpToGlobalPage(target);
+      }, 60);
     },
 
     ensureElementVisible(el) {
@@ -997,13 +1171,14 @@
 
     async togglePdfViewMode() {
       if (!_book || _book.format !== 'pdf') return;
+      const currentPdfPg = _globalCurPage || _pdfPage || 1;
       const next = isPdfCanvasActive() ? 'reflow' : 'canvas';
       await window.GranthalayDB.savePrefs({ pdfViewMode: next });
       this.syncTopButtons();
       if (next === 'canvas') {
-        await renderPdfCanvasPage(_pdfPage);
+        await renderPdfCanvasPage(currentPdfPg);
       } else {
-        await renderChapter(_chapterIdx, 0);
+        jumpToGlobalPage(currentPdfPg);
       }
     },
 
@@ -1030,7 +1205,7 @@
           chapterIdx: _chapterIdx,
           pageIdx: _pageIdx,
           pdfPage: isPdfCanvasActive() ? _pdfPage : null,
-          label: isPdfCanvasActive() ? `PDF पान ${_pdfPage}` : `${chap?.title || 'प्रकरण'} • पान ${_pageIdx + 1}`,
+          label: `पान ${_globalCurPage}/${_globalTotalPages} • ${chap?.title || ''}`,
           snippet: (chap?.text || '').slice(0, 100)
         });
         _bookmarks.unshift(bm);
@@ -1107,11 +1282,13 @@
       `);
     },
 
-    // --- Typography, Theme, Page Curl & Sound Sheet (Aa) ---
+    // --- Typography, Theme, Page Curl, Sound & Haptic Sheet (Aa) ---
     openAppearanceSheet() {
       const p = window.GranthalayDB.getPrefsSync();
       const sndOn = p.flipSound !== false;
-      const sndVolPct = Math.round((typeof p.flipSoundVol === 'number' ? p.flipSoundVol : 0.14) * 100);
+      const vibOn = p.flipVibrate !== false;
+      const brSwipeOn = p.brightnessSwipe !== false;
+      const sndVolPct = Math.round((typeof p.flipSoundVol === 'number' ? p.flipSoundVol : 0.35) * 100);
 
       window.GranthalayApp.openSheet('वाचन सेटिंग्ज (Fonts, 3D Flip & Sound)', `
         <div class="sheet-sec-lbl">थीम (Reading Theme)</div>
@@ -1132,7 +1309,7 @@
         <div class="sheet-toggle-row">
           <div>
             <div class="st-title">पान उलटण्याचा सौम्य आवाज</div>
-            <div class="st-sub">कागद पलटल्यासारखा खूप हलका आवाज</div>
+            <div class="st-sub">कागद पलटल्यासारखा हलका आवाज</div>
           </div>
           <button type="button" class="switch ${sndOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('flipSound', ${!sndOn})"></button>
         </div>
@@ -1144,10 +1321,18 @@
           </div>
           <div class="slider-row">
             <span>कमी</span>
-            <input type="range" min="4" max="40" step="2" value="${sndVolPct}" oninput="document.getElementById('lbl-sv').textContent=this.value+'%';GranthalayReader.updatePref('flipSoundVol',Number(this.value)/100,true)" onchange="PageCurl && PageCurl.playSoftPageSound(1.0)" />
-            <span>मध्यम</span>
+            <input type="range" min="10" max="100" step="5" value="${sndVolPct}" oninput="document.getElementById('lbl-sv').textContent=this.value+'%';GranthalayReader.updatePref('flipSoundVol',Number(this.value)/100,true)" onchange="PageCurl && PageCurl.playSoftPageSound(1.0)" />
+            <span>जास्त</span>
           </div>
         ` : ''}
+
+        <div class="sheet-toggle-row">
+          <div>
+            <div class="st-title">पान उलटताना हलके व्हायब्रेशन</div>
+            <div class="st-sub">हाताला पानाचा सौम्य स्पर्श जाणवेल</div>
+          </div>
+          <button type="button" class="switch ${vibOn ? 'on' : ''}" onclick="GranthalayReader.toggleVibratePref(${!vibOn})"></button>
+        </div>
 
         <div class="sheet-sec-lbl">अक्षर आकार (Font Size): <strong id="lbl-fs">${p.fontSize}px</strong></div>
         <div class="slider-row">
@@ -1192,16 +1377,32 @@
           <span>☀️</span>
         </div>
 
+        <div class="sheet-toggle-row">
+          <div>
+            <div class="st-title">डाव्या कडेवरून उजेड स्वाईप</div>
+            <div class="st-sub">बंद केल्यास स्वाईपने उजेड कधीच बदलणार नाही</div>
+          </div>
+          <button type="button" class="switch ${brSwipeOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('brightnessSwipe', ${!brSwipeOn})"></button>
+        </div>
+
         <div style="margin-top:16px">
           <button type="button" class="btn btn-secondary btn-block" onclick="GranthalayApp.closeSheet();GranthalayReader.closeReader()">📚 लायब्ररीत परत जा</button>
         </div>
       `);
     },
 
+    async toggleVibratePref(nextVal) {
+      await this.updatePref('flipVibrate', nextVal);
+      if (nextVal && window.PageCurl) window.PageCurl.triggerHaptic(true);
+    },
+
     async updatePref(key, val, skipRerenderSheet) {
       const oldMode = window.GranthalayDB.getPrefsSync().pageMode;
       await window.GranthalayDB.savePrefs({ [key]: val });
       applyThemeAndTypography();
+      if (['fontSize', 'lineHeight', 'marginX', 'fontFamily'].includes(key)) {
+        _chapPageMeasured = _chapPageMeasured.map(() => false);
+      }
       if (!isPdfCanvasActive()) {
         if (key === 'pageMode' && oldMode !== val) {
           await renderChapter(_chapterIdx, _pageIdx);
@@ -1419,7 +1620,6 @@
     }
   };
 
-  // --- Native Android Hardware Back Button Handler ---
   window.__granthalayBackPressed = function () {
     const sh = $('bottom-sheet');
     if (sh && !sh.classList.contains('hidden')) {
