@@ -1,0 +1,10 @@
+{
+  "appId": "com.granthalay.reader",
+  "appName": "ग्रंथालय",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#000000"
+  }
+}

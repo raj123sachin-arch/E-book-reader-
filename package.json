@@ -1,0 +1,13 @@
+{
+  "name": "granthalay-ebook-reader",
+  "version": "1.0.0",
+  "description": "Offline EPUB/PDF/TXT E-Book & Audiobook Reader with 3D Page Flip, Online Translation & Word Bank",
+  "private": true,
+  "dependencies": {
+    "@capacitor/core": "^6.1.2",
+    "@capacitor/android": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2"
+  }
+}

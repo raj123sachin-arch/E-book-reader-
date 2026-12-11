@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="mr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>ग्रंथालय — ई-बुक रीडर</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Serif:ital,wght@0,400;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- ==================== 1. LIBRARY / BOOKSHELF ==================== -->
+    <section id="view-library" class="view-pane">
+      <header class="app-header">
+        <div class="brand-wrap">
+          <img src="./icon-192.png" class="brand-ic" alt="ग्रंथालय" />
+          <div>
+            <h1 class="brand-title">ग्रंथालय</h1>
+            <div id="library-stats" class="brand-sub">ऑफलाईन ई-बुक रीडर</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="GranthalayApp.triggerAddBook()">＋ पुस्तक जोडा</button>
+      </header>
+
+      <div class="lib-controls">
+        <input type="search" class="search-input" placeholder="पुस्तक किंवा लेखक शोधा..." oninput="GranthalayApp.onLibSearch(this.value)" />
+        <div class="pill-row">
+          <button type="button" class="lib-pill active" data-filter="all" onclick="GranthalayApp.setLibFilter('all')">सर्व</button>
+          <button type="button" class="lib-pill" data-filter="reading" onclick="GranthalayApp.setLibFilter('reading')">वाचन सुरू</button>
+          <button type="button" class="lib-pill" data-filter="done" onclick="GranthalayApp.setLibFilter('done')">पूर्ण झालेली</button>
+        </div>
+      </div>
+
+      <div class="page-scroll">
+        <div id="continue-reading-box" class="hidden"></div>
+        <div id="library-grid" class="book-grid"></div>
+      </div>
+
+      <button type="button" class="fab-add" title="पुस्तक जोडा" onclick="GranthalayApp.triggerAddBook()">＋</button>
+    </section>
+
+    <!-- ==================== 2. WORD BANK ==================== -->
+    <section id="view-words" class="view-pane hidden">
+      <header class="app-header">
+        <div>
+          <h1 class="brand-title">शब्दबँक</h1>
+          <div id="words-count" class="brand-sub">0 शब्द</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button type="button" id="btn-word-flash" class="btn btn-secondary btn-sm" onclick="GranthalayApp.toggleFlashcardMode()">🃏 उजळणी</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="GranthalayApp.exportWordBank()">⬇ CSV</button>
+        </div>
+      </header>
+      <div class="lib-controls">
+        <input type="search" class="search-input" placeholder="जतन केलेला शब्द शोधा..." oninput="GranthalayApp.onWordSearch(this.value)" />
+      </div>
+      <div id="words-body" class="page-scroll"></div>
+    </section>
+
+    <!-- ==================== 3. NOTES & HIGHLIGHTS VAULT ==================== -->
+    <section id="view-notes" class="view-pane hidden">
+      <header class="app-header">
+        <div>
+          <h1 class="brand-title">हायलाईट्स व नोट्स</h1>
+          <div class="brand-sub">सर्व पुस्तकांमधील महत्त्वाच्या ओळी</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="GranthalayApp.exportAllNotes()">⬇ एक्सपोर्ट</button>
+      </header>
+      <div id="notes-body" class="page-scroll"></div>
+    </section>
+
+    <!-- ==================== 4. SETTINGS ==================== -->
+    <section id="view-settings" class="view-pane hidden">
+      <header class="app-header">
+        <div>
+          <h1 class="brand-title">सेटिंग्ज</h1>
+          <div class="brand-sub">अनुवाद, बॅकअप व ॲप माहिती</div>
+        </div>
+      </header>
+      <div id="settings-body" class="page-scroll"></div>
+    </section>
+
+    <!-- ==================== 5. FULLSCREEN READER VIEW ==================== -->
+    <section id="view-reader" class="view-pane reader-pane hidden" data-reader-theme="amoled">
+      <!-- Top Chrome -->
+      <header class="reader-topbar">
+        <button type="button" class="icon-btn" title="लायब्ररीत परत जा" onclick="GranthalayReader.closeReader()">←</button>
+        <div id="reader-top-title" class="reader-title">पुस्तक</div>
+        <div class="reader-top-acts">
+          <button type="button" id="btn-pdf-mode" class="chip-mini hidden" title="PDF मोड बदला" onclick="GranthalayReader.togglePdfViewMode()">मूळ पान</button>
+          <button type="button" id="btn-reader-dual" class="chip-mini" title="परिच्छेद-दर-परिच्छेद अनुवाद" onclick="GranthalayReader.toggleDualView()">अ/A</button>
+          <button type="button" id="btn-reader-tapword" class="chip-mini" title="शब्दावर टॅप करून अर्थ पहा" onclick="GranthalayReader.toggleTapWordMode()">शब्द</button>
+          <button type="button" id="btn-reader-bookmark" class="icon-btn sm" title="बुकमार्क" onclick="GranthalayReader.toggleBookmark()">🔖</button>
+        </div>
+      </header>
+
+      <!-- Main Reading Stage -->
+      <div id="reader-viewport" class="reader-viewport">
+        <!-- Paginated 3D Flip / Slide Stage -->
+        <div id="reader-stage" class="reader-stage">
+          <div id="reader-columns" class="reader-columns"></div>
+          <div id="reader-flip-leaf" class="gr-flip-leaf hidden"></div>
+        </div>
+
+        <!-- Vertical Continuous Scroll Body -->
+        <div id="reader-scroll-body" class="reader-scroll-body hidden">
+          <div id="reader-scroll-content" class="reader-scroll-content"></div>
+          <div class="scroll-chap-nav">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="GranthalayReader.prevPage()">◀ मागील प्रकरण</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="GranthalayReader.nextPage()">पुढील प्रकरण ▶</button>
+          </div>
+        </div>
+
+        <!-- Crisp HiDPI PDF Canvas Viewer -->
+        <div id="reader-pdf-wrap" class="reader-pdf-wrap hidden">
+          <div id="reader-pdf-canvas-box" class="pdf-canvas-box">
+            <canvas id="reader-pdf-canvas"></canvas>
+          </div>
+          <div class="pdf-zoom-bar" onclick="event.stopPropagation()">
+            <button type="button" class="icon-btn sm" onclick="GranthalayReader.zoomPdf(-0.2)">−</button>
+            <button type="button" id="pdf-zoom-lbl" class="chip-mini" onclick="GranthalayReader.zoomPdf(0)">100%</button>
+            <button type="button" class="icon-btn sm" onclick="GranthalayReader.zoomPdf(0.2)">＋</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Selection Floating Action Bar -->
+      <div id="reader-sel-bar" class="reader-sel-bar hidden" onclick="event.stopPropagation()">
+        <button type="button" class="sel-btn primary" onclick="GranthalayReader.translateSelected()">🌐 अनुवाद</button>
+        <button type="button" class="hl-dot yellow" title="पिवळा हायलाईट" onclick="GranthalayReader.highlightSelected('yellow')"></button>
+        <button type="button" class="hl-dot green" title="हिरवा हायलाईट" onclick="GranthalayReader.highlightSelected('green')"></button>
+        <button type="button" class="hl-dot blue" title="निळा हायलाईट" onclick="GranthalayReader.highlightSelected('blue')"></button>
+        <button type="button" class="hl-dot pink" title="गुलाबी हायलाईट" onclick="GranthalayReader.highlightSelected('pink')"></button>
+        <button type="button" class="sel-btn" onclick="GranthalayReader.noteSelected()">📝 टीप</button>
+        <button type="button" class="sel-btn" onclick="GranthalayReader.speakSelected()">🔊</button>
+        <button type="button" class="sel-btn" onclick="GranthalayReader.copySelected()">📋</button>
+      </div>
+
+      <!-- Tap-to-Translate Popup Card -->
+      <div id="reader-trans-popup" class="reader-trans-popup hidden" onclick="event.stopPropagation()"></div>
+
+      <!-- Audiobook TTS Docked Mini-Player -->
+      <div id="reader-tts-bar" class="reader-tts-bar hidden" onclick="event.stopPropagation()"></div>
+
+      <!-- Bottom Reader Controls -->
+      <footer class="reader-bottombar">
+        <div class="rb-progress-row">
+          <span id="reader-footer-chap" class="rb-chap">प्रकरण १</span>
+          <span id="reader-footer-page" class="rb-page">पान 1/1</span>
+        </div>
+        <input id="reader-progress-slider" type="range" min="0" max="1" value="0" class="rb-slider" oninput="GranthalayReader.onSliderSeek(this.value)" />
+        <div class="rb-tools-row">
+          <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openContentsDrawer('toc')"><span>☰</span><small>अनुक्रमणिका</small></button>
+          <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openSearchSheet()"><span>🔍</span><small>शोध</small></button>
+          <button type="button" class="rb-tool-btn" onclick="GranthalayReader.toggleTtsBar()"><span>🎧</span><small>ऑडिओ</small></button>
+          <button type="button" class="rb-tool-btn" onclick="GranthalayReader.openAppearanceSheet()"><span>Aa</span><small>फॉन्ट व थीम</small></button>
+        </div>
+      </footer>
+
+      <!-- Left-Edge Brightness Dimmer & HUD -->
+      <div id="brightness-overlay" class="brightness-overlay"></div>
+      <div id="brightness-hud" class="brightness-hud hidden">☀️ उजेड 100%</div>
+    </section>
+
+    <!-- ==================== BOTTOM NAV BAR ==================== -->
+    <nav id="bottom-nav" class="bottom-nav">
+      <button type="button" class="bnav-btn active" data-view="library" onclick="GranthalayApp.showView('library')">
+        <span class="bnav-ic">📚</span><span>लायब्ररी</span>
+      </button>
+      <button type="button" class="bnav-btn" data-view="words" onclick="GranthalayApp.showView('words')">
+        <span class="bnav-ic">🧠</span><span>शब्दबँक</span>
+      </button>
+      <button type="button" class="bnav-btn" data-view="notes" onclick="GranthalayApp.showView('notes')">
+        <span class="bnav-ic">✍️</span><span>नोट्स</span>
+      </button>
+      <button type="button" class="bnav-btn" data-view="settings" onclick="GranthalayApp.showView('settings')">
+        <span class="bnav-ic">⚙️</span><span>सेटिंग्ज</span>
+      </button>
+    </nav>
+
+    <!-- Global Overlays -->
+    <div id="sheet-backdrop" class="sheet-backdrop hidden" onclick="GranthalayApp.closeSheet()"></div>
+    <div id="bottom-sheet" class="bottom-sheet hidden"></div>
+    <div id="import-loader" class="import-loader hidden">
+      <div class="loader-box">
+        <div class="spinner"></div>
+        <div id="import-loader-text">पुस्तक तयार करत आहे...</div>
+      </div>
+    </div>
+    <div id="app-toast" class="app-toast hidden"></div>
+
+    <!-- Hidden File Pickers -->
+    <input type="file" id="input-add-book" accept=".epub,.pdf,.txt,.md,.html,.htm,application/epub+zip,application/pdf,text/plain" multiple class="hidden" />
+    <input type="file" id="input-import-backup" accept=".json,application/json" class="hidden" />
+  </div>
+
+  <!-- Optional offline bundled libraries (populated automatically in APK build; graceful fallback on web) -->
+  <script src="./storage.js"></script>
+  <script src="./zip_epub.js"></script>
+  <script src="./translator.js"></script>
+  <script src="./tts_engine.js"></script>
+  <script src="./reader.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
