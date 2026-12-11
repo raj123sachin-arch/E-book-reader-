@@ -1,4 +1,4 @@
-const CACHE_NAME = 'granthalay-v1.0.0';
+const CACHE_NAME = 'granthalay-v1.1.0';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const ASSETS = [
   './zip_epub.js',
   './translator.js',
   './tts_engine.js',
+  './page_curl.js',
   './reader.js',
   './app.js',
   './manifest.json',
@@ -31,7 +32,6 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = e.request.url || '';
-  // Never cache live translation or Gemini API calls
   if (url.includes('translate.googleapis.com') || url.includes('mymemory.translated.net') || url.includes('generativelanguage.googleapis.com')) {
     return;
   }

@@ -16,6 +16,8 @@
     fontBold: false,          // Extra sharp bold weight toggle
     textAlign: 'left',        // 'left' | 'justify'
     pageMode: 'flip',         // 'flip' | 'slide' | 'scroll'
+    flipSound: true,          // Ultra-soft paper turn rustle sound
+    flipSoundVol: 0.14,       // Very gentle volume (0.04..0.45)
     pdfViewMode: 'reflow',    // 'reflow' | 'canvas'
     brightness: 100,          // 25..100
     dualView: false,          // Paragraph-by-paragraph translation

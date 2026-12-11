@@ -1,6 +1,8 @@
 /* ============================================================================
-   ग्रंथालय (Granthalay) — Core E-Book Reader Engine (reader.js)
-   - Sharp Vector Typography (14-36px), 4 Themes, 3D Page Flip / Slide / Scroll
+   ग्रंथालय (Granthalay) — Core E-Book Reader Engine (reader.js — v1.1)
+   - Sharp Vector Typography (14-36px), 4 Themes, Real 3D Page Curl / Slide / Scroll
+   - Interactive finger-follow 3D curl + ultra-soft offline page-turn sound
+   - Always-reachable Settings/Menu pill + Android Hardware Back Button support
    - PDF HiDPI Canvas Mode + Sharp Text Reflow Switch
    - Left-Edge Brightness Swipe Gesture
    - Tap-to-Translate + One-Tap Word Mode + Dual-View Paragraph Translation
@@ -28,13 +30,16 @@
   let _ttsBarOpen = false;
   let _searchResults = [];
 
-  // Touch gesture state
+  // Touch gesture & live 3D drag state
   let _tStartX = 0;
   let _tStartY = 0;
   let _tStartTime = 0;
   let _brightnessGesture = false;
   let _brightnessStartVal = 100;
   let _brightnessHudTimer = null;
+  let _liveDragActive = false;
+  let _liveDragOrigPage = 0;
+  let _suppressNextClick = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -86,7 +91,7 @@
 
   function isPdfCanvasActive() {
     const p = window.GranthalayDB.getPrefsSync();
-    return Boolean(_book && _book.format === 'pdf' && _book.pdfData && (p.pdfViewMode === 'canvas' || _book.isScannedPdf && p.pdfViewMode !== 'reflow'));
+    return Boolean(_book && _book.format === 'pdf' && _book.pdfData && (p.pdfViewMode === 'canvas' || (_book.isScannedPdf && p.pdfViewMode !== 'reflow')));
   }
 
   function setChromeVisible(show) {
@@ -94,6 +99,10 @@
     const view = $('view-reader');
     if (!view) return;
     view.classList.toggle('chrome-hidden', !_chromeVisible);
+    const floatPill = $('reader-floating-pill');
+    const miniPage = $('reader-mini-page');
+    if (floatPill) floatPill.classList.toggle('hidden', _chromeVisible);
+    if (miniPage) miniPage.classList.toggle('hidden', _chromeVisible);
   }
 
   function scheduleProgressSave() {
@@ -132,6 +141,7 @@
     if (!_book) return;
     const chapLabel = $('reader-footer-chap');
     const pageLabel = $('reader-footer-page');
+    const miniPage = $('reader-mini-page');
     const slider = $('reader-progress-slider');
     const bmBtn = $('btn-reader-bookmark');
 
@@ -140,6 +150,7 @@
       const pct = typeof percentOverride === 'number' ? percentOverride : Math.round((_pdfPage / total) * 100);
       if (chapLabel) chapLabel.textContent = `मूळ PDF पान`;
       if (pageLabel) pageLabel.textContent = `${_pdfPage} / ${total} (${pct}%)`;
+      if (miniPage) miniPage.textContent = `${_pdfPage}/${total} • ${pct}%`;
       if (slider) { slider.min = 1; slider.max = total; slider.value = _pdfPage; }
     } else {
       const chap = _book.chapters[_chapterIdx];
@@ -149,11 +160,11 @@
         : Math.round(((_chapterIdx + ((_pageIdx + 1) / Math.max(1, _totalPages))) / chapCount) * 100);
       if (chapLabel) chapLabel.textContent = chap ? chap.title : `प्रकरण ${_chapterIdx + 1}`;
       const p = window.GranthalayDB.getPrefsSync();
-      if (pageLabel) {
-        pageLabel.textContent = p.pageMode === 'scroll'
-          ? `प्रकरण ${_chapterIdx + 1}/${chapCount} • ${pct}%`
-          : `पान ${_pageIdx + 1}/${_totalPages} • ${pct}%`;
-      }
+      const shortTxt = p.pageMode === 'scroll'
+        ? `प्रकरण ${_chapterIdx + 1}/${chapCount} • ${pct}%`
+        : `पान ${_pageIdx + 1}/${_totalPages} • ${pct}%`;
+      if (pageLabel) pageLabel.textContent = shortTxt;
+      if (miniPage) miniPage.textContent = shortTxt;
       if (slider) {
         slider.min = 0;
         slider.max = Math.max(0, _totalPages - 1);
@@ -161,7 +172,6 @@
       }
     }
 
-    // Highlight bookmark button if current spot is bookmarked
     if (bmBtn) {
       const isBm = _bookmarks.some((b) =>
         isPdfCanvasActive()
@@ -243,7 +253,6 @@
     scroller.style.columnFill = 'auto';
     scroller.style.width = rect.width + 'px';
 
-    // Force layout read to measure true column count
     const rawW = scroller.scrollWidth;
     _totalPages = Math.max(1, Math.round((rawW - padX * 2 + gap) / _colStride));
 
@@ -265,105 +274,77 @@
     updateFooterInfo();
   }
 
-  // --- Realistic 3D Book Page Flip Overlay Animation ---
+  // --- Realistic 3D Corner Page Curl Wrapper ---
   function run3DPageFlip(direction, onMidSwitch) {
     const p = window.GranthalayDB.getPrefsSync();
-    const stage = $('reader-stage');
-    if (p.pageMode !== 'flip' || !stage || _isFlipping) {
+    if (p.pageMode === 'slide') {
+      if (window.PageCurl) window.PageCurl.playSoftPageSound(0.75);
+      onMidSwitch();
+      return;
+    }
+    if (p.pageMode !== 'flip' || !window.PageCurl || _isFlipping) {
+      onMidSwitch();
+      return;
+    }
+
+    const contentHost = isPdfCanvasActive() ? $('reader-pdf-canvas-box') : $('reader-columns');
+    if (!contentHost) {
       onMidSwitch();
       return;
     }
 
     _isFlipping = true;
-    const leaf = $('reader-flip-leaf');
-    if (!leaf) {
-      onMidSwitch();
-      _isFlipping = false;
-      return;
-    }
-
-    // Clone current visible frame into the 3D turning leaf before switching
-    const contentHost = isPdfCanvasActive() ? $('reader-pdf-canvas-box') : $('reader-columns');
-    const prevHtml = contentHost ? contentHost.outerHTML : '';
-    leaf.innerHTML = '';
-    const inner = document.createElement('div');
-    inner.className = 'gr-flip-face';
-    if (isPdfCanvasActive()) {
-      const srcCvs = $('reader-pdf-canvas');
-      if (srcCvs) {
-        const img = document.createElement('img');
-        img.src = srcCvs.toDataURL('image/jpeg', 0.75);
-        img.style.width = '100%';
-        img.style.height = '100%';
-        img.style.objectFit = 'contain';
-        inner.appendChild(img);
-      }
-    } else {
-      inner.innerHTML = prevHtml;
-      const clonedCols = inner.querySelector('#reader-columns');
-      if (clonedCols) {
-        clonedCols.removeAttribute('id');
-        clonedCols.style.transition = 'none';
-      }
-    }
-    const shadow = document.createElement('div');
-    shadow.className = 'gr-flip-shadow';
-    leaf.appendChild(inner);
-    leaf.appendChild(shadow);
-
-    // Switch underlying content immediately for 'next', so it peeks out cleanly from beneath the turning page!
-    if (direction === 'next') {
-      onMidSwitch();
-      leaf.className = 'gr-flip-leaf flip-next';
-    } else {
-      onMidSwitch();
-      leaf.className = 'gr-flip-leaf flip-prev';
-    }
-
-    setTimeout(() => {
-      leaf.className = 'gr-flip-leaf hidden';
-      leaf.innerHTML = '';
-      _isFlipping = false;
-    }, 360);
+    window.PageCurl.animateTurn(
+      direction,
+      contentHost,
+      isPdfCanvasActive(),
+      () => onMidSwitch(),
+      () => { _isFlipping = false; }
+    );
   }
 
   // --- Render Current Chapter (EPUB/TXT/PDF-Reflow) ---
-  async function renderChapter(chapIdx, targetPage) {
-    if (!_book || !_book.chapters.length) return;
-    _dualRunId++;
-    _chapterIdx = Math.max(0, Math.min(_book.chapters.length - 1, chapIdx));
-    const chap = _book.chapters[_chapterIdx];
-    const p = window.GranthalayDB.getPrefsSync();
+  function renderChapter(chapIdx, targetPage) {
+    return new Promise((resolve) => {
+      if (!_book || !_book.chapters.length) { resolve(); return; }
+      _dualRunId++;
+      _chapterIdx = Math.max(0, Math.min(_book.chapters.length - 1, chapIdx));
+      const chap = _book.chapters[_chapterIdx];
+      const p = window.GranthalayDB.getPrefsSync();
 
-    const html = `
-      <div class="gr-chapter-wrap">
-        <h2 class="gr-chap-title">${esc(chap.title)}</h2>
-        ${chap.html}
-      </div>
-    `;
+      const html = `
+        <div class="gr-chapter-wrap">
+          <h2 class="gr-chap-title">${esc(chap.title)}</h2>
+          ${chap.html}
+        </div>
+      `;
 
-    const colHost = $('reader-columns');
-    const scrollHost = $('reader-scroll-content');
-    if (colHost) colHost.innerHTML = html;
-    if (scrollHost) scrollHost.innerHTML = html;
+      const colHost = $('reader-columns');
+      const scrollHost = $('reader-scroll-content');
+      if (colHost) colHost.innerHTML = html;
+      if (scrollHost) scrollHost.innerHTML = html;
 
-    const activeHost = p.pageMode === 'scroll' ? scrollHost : colHost;
-    applyHighlightsToDom(activeHost);
+      const activeHost = p.pageMode === 'scroll' ? scrollHost : colHost;
+      applyHighlightsToDom(activeHost);
 
-    // Wait one frame for fonts/layout before measuring columns
-    requestAnimationFrame(() => {
+      // Measure synchronously first so PageCurl 'prev' clone gets exact layout immediately
       layoutPaginated(targetPage ?? 0, false);
-      if (p.pageMode === 'scroll') {
-        const sb = $('reader-scroll-body');
-        if (sb) sb.scrollTop = 0;
-      }
-      if (window.TTS) {
-        window.TTS.prepareFromContainer(activeHost);
-      }
-      scheduleProgressSave();
-      if (p.dualView) {
-        runDualViewForChapter(activeHost);
-      }
+
+      requestAnimationFrame(() => {
+        layoutPaginated(targetPage ?? 0, false);
+        if (p.pageMode === 'scroll') {
+          const sb = $('reader-scroll-body');
+          if (sb) sb.scrollTop = 0;
+        }
+        if (window.TTS) {
+          window.TTS.prepareFromContainer(activeHost);
+        }
+        scheduleProgressSave();
+        if (p.dualView) {
+          runDualViewForChapter(activeHost);
+        }
+        resolve();
+      });
     });
   }
 
@@ -438,7 +419,6 @@
         if (myRun !== _dualRunId) return;
         box.classList.remove('loading');
         box.textContent = res.translated;
-        // Re-measure columns every few paragraphs so pagination stays exact
         if (i % 3 === 0 || i === paras.length - 1) {
           layoutPaginated(_pageIdx, false);
         }
@@ -459,7 +439,7 @@
 
   // --- Navigation: Next / Prev Page ---
   function nextPage() {
-    if (!_book) return;
+    if (!_book || _isFlipping) return;
     hideSelectionPopups();
 
     if (isPdfCanvasActive()) {
@@ -494,7 +474,7 @@
   }
 
   function prevPage() {
-    if (!_book) return;
+    if (!_book || _isFlipping) return;
     hideSelectionPopups();
 
     if (isPdfCanvasActive()) {
@@ -666,70 +646,127 @@
     window.GranthalayApp.toast(note ? 'हायलाईट आणि टीप सेव्ह झाली!' : 'हायलाईट सेव्ह झाले!');
   }
 
-  // --- Touch & Click Binding on Reader Viewport ---
+  // --- Touch, Live Interactive 3D Curl Drag & Click Binding ---
   function bindViewportGestures() {
     const area = $('reader-viewport');
     if (!area || area.dataset.bound) return;
     area.dataset.bound = '1';
 
     area.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
+      if (e.touches.length !== 1 || _isFlipping) return;
+      if (e.target.closest('.pdf-zoom-bar, .scroll-chap-nav')) return;
       const t = e.touches[0];
       _tStartX = t.clientX;
       _tStartY = t.clientY;
       _tStartTime = Date.now();
-      _brightnessGesture = _tStartX < 44;
+      _brightnessGesture = _tStartX < 38;
       _brightnessStartVal = window.GranthalayDB.getPrefsSync().brightness ?? 100;
+      _liveDragActive = false;
     }, { passive: true });
 
     area.addEventListener('touchmove', (e) => {
-      if (!_brightnessGesture || e.touches.length !== 1) return;
-      const dy = _tStartY - e.touches[0].clientY;
-      if (Math.abs(dy) > 12) {
-        const nextB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal + dy * 0.35)));
-        applyBrightness(nextB, true);
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - _tStartX;
+      const dy = t.clientY - _tStartY;
+
+      // 1. Left-edge vertical brightness swipe
+      if (_brightnessGesture) {
+        if (Math.abs(dy) > 12) {
+          const nextB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal - dy * 0.35)));
+          applyBrightness(nextB, true);
+        }
+        return;
+      }
+
+      // 2. Interactive Live Finger-Follow 3D Corner Curl (Right -> Left for Next Page)
+      const p = window.GranthalayDB.getPrefsSync();
+      if (p.pageMode === 'flip' && window.PageCurl && !isPdfCanvasActive() && !_isFlipping) {
+        if (!_liveDragActive && dx < -18 && Math.abs(dx) > Math.abs(dy) * 1.25 && _pageIdx < _totalPages - 1) {
+          const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+          if (!sel) {
+            const colHost = $('reader-columns');
+            _liveDragOrigPage = _pageIdx;
+            if (window.PageCurl.startInteractiveNext(colHost, false, () => {
+              layoutPaginated(_pageIdx + 1, false);
+            })) {
+              _liveDragActive = true;
+              _suppressNextClick = true;
+              hideSelectionPopups();
+            }
+          }
+        }
+        if (_liveDragActive) {
+          const stageRect = $('reader-stage').getBoundingClientRect();
+          window.PageCurl.updateInteractiveDrag(t.clientX - stageRect.left, t.clientY - stageRect.top);
+        }
       }
     }, { passive: true });
 
     area.addEventListener('touchend', (e) => {
+      const endTouch = e.changedTouches && e.changedTouches[0];
+      const endX = endTouch ? endTouch.clientX : _tStartX;
+      const endY = endTouch ? endTouch.clientY : _tStartY;
+      const dx = endX - _tStartX;
+      const dy = endY - _tStartY;
+      const dt = Math.max(1, Date.now() - _tStartTime);
+
       if (_brightnessGesture) {
-        const dy = _tStartY - (e.changedTouches[0]?.clientY || _tStartY);
         _brightnessGesture = false;
         if (Math.abs(dy) > 14) {
-          const finalB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal + dy * 0.35)));
+          const finalB = Math.max(25, Math.min(100, Math.round(_brightnessStartVal - dy * 0.35)));
           window.GranthalayDB.savePrefs({ brightness: finalB });
+          _suppressNextClick = true;
           return;
         }
       }
-      if (!e.changedTouches || !e.changedTouches.length) return;
-      const dx = e.changedTouches[0].clientX - _tStartX;
-      const dy = e.changedTouches[0].clientY - _tStartY;
-      const dt = Date.now() - _tStartTime;
-      const p = window.GranthalayDB.getPrefsSync();
 
-      // Check text selection slightly after touch ends
+      if (_liveDragActive) {
+        _liveDragActive = false;
+        const velocity = Math.abs(dx) / dt;
+        const commit = (dx < -(window.innerWidth * 0.24)) || (dx < -45 && velocity > 0.38);
+        _isFlipping = true;
+        window.PageCurl.finishInteractiveDrag(commit, () => {
+          _isFlipping = false;
+          if (!commit) {
+            layoutPaginated(_liveDragOrigPage, false);
+          } else {
+            scheduleProgressSave();
+          }
+        });
+        return;
+      }
+
       setTimeout(checkTextSelection, 120);
 
-      // Horizontal swipe page flip
-      if (p.pageMode !== 'scroll' && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.3 && dt < 650) {
+      // Standard swipe for chapter boundary, prev page, slide mode, or PDF canvas
+      const p = window.GranthalayDB.getPrefsSync();
+      if ((p.pageMode !== 'scroll' || isPdfCanvasActive()) && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25 && dt < 650) {
+        _suppressNextClick = true;
         if (dx < 0) nextPage();
         else prevPage();
       }
     }, { passive: true });
 
     area.addEventListener('click', (e) => {
-      // Ignore clicks on highlight marks (show note/delete sheet!)
+      if (_suppressNextClick) {
+        _suppressNextClick = false;
+        return;
+      }
+      if (_isFlipping) return;
+      if (e.target.closest('.pdf-zoom-bar, .scroll-chap-nav')) return;
+
+      // Click on highlight mark opens note/delete sheet
       const mark = e.target.closest('mark.gr-hl');
       if (mark && mark.dataset.hlId) {
         e.stopPropagation();
         Reader.openHighlightDetail(mark.dataset.hlId);
         return;
       }
-      // Ignore if user has active text selection
+
       const sel = window.getSelection ? window.getSelection().toString().trim() : '';
       if (sel) return;
 
-      // Ignore if translate popup was open — first click closes it
       const pop = $('reader-trans-popup');
       if (pop && !pop.classList.contains('hidden')) {
         pop.classList.add('hidden');
@@ -737,7 +774,6 @@
       }
 
       const p = window.GranthalayDB.getPrefsSync();
-      // One-Tap Word Translation Mode
       if (p.tapWordMode && !isPdfCanvasActive()) {
         const hit = getWordAtPoint(e.clientX, e.clientY);
         if (hit && hit.word) {
@@ -812,6 +848,8 @@
       _pdfDoc = null;
       _pdfZoom = 1.0;
       _ttsBarOpen = false;
+      _isFlipping = false;
+      if (window.PageCurl) window.PageCurl.cancel();
       window.TTS.stop(true);
       hideSelectionPopups();
 
@@ -827,13 +865,11 @@
       const titleEl = $('reader-top-title');
       if (titleEl) titleEl.textContent = book.title;
 
-      // Show PDF Reflow/Canvas toggle button only for PDFs
       const pdfSwitchBtn = $('btn-pdf-mode');
       if (pdfSwitchBtn) {
         pdfSwitchBtn.classList.toggle('hidden', book.format !== 'pdf');
       }
 
-      // If scanned PDF, gently inform user
       if (book.format === 'pdf' && book.isScannedPdf) {
         await window.GranthalayDB.savePrefs({ pdfViewMode: 'canvas' });
         window.GranthalayApp.toast('ही स्कॅन केलेली PDF आहे — स्पष्ट पाहण्यासाठी मूळ पान (Canvas) मोड चालू केला आहे.', 3800);
@@ -866,12 +902,13 @@
 
     async closeReader() {
       await saveProgressNow();
+      if (window.PageCurl) window.PageCurl.cancel();
       window.TTS.stop(true);
       _ttsBarOpen = false;
+      _isFlipping = false;
       renderTtsMiniBar();
       hideSelectionPopups();
       _dualRunId++;
-      // Reset system brightness override on exit
       try {
         if (window.AndroidNative && typeof window.AndroidNative.setBrightness === 'function') {
           window.AndroidNative.setBrightness(-1);
@@ -883,6 +920,12 @@
       window.GranthalayApp.showView('library');
       window.GranthalayApp.renderLibrary();
     },
+
+    showChrome() {
+      setChromeVisible(true);
+    },
+
+    hideSelectionPopups,
 
     syncTopButtons() {
       const p = window.GranthalayDB.getPrefsSync();
@@ -907,7 +950,6 @@
       }
     },
 
-    // --- Ensure TTS active element is visible on screen (scrolls or flips column!) ---
     ensureElementVisible(el) {
       if (!el || isPdfCanvasActive()) return;
       const p = window.GranthalayDB.getPrefsSync();
@@ -917,7 +959,6 @@
       }
       const cols = $('reader-columns');
       if (!cols || !_colStride) return;
-      // Element's left offset inside multi-column container tells exact page index!
       const relLeft = el.offsetLeft;
       const targetPage = Math.max(0, Math.min(_totalPages - 1, Math.floor(relLeft / _colStride)));
       if (targetPage !== _pageIdx) {
@@ -926,7 +967,6 @@
       }
     },
 
-    // --- Toggle Features ---
     async toggleDualView() {
       if (isPdfCanvasActive()) {
         window.GranthalayApp.toast('द्विभाषिक अनुवादासाठी वरून "मजकूर" (Reflow) मोड निवडा.');
@@ -999,7 +1039,6 @@
       updateFooterInfo();
     },
 
-    // --- Selection Bar Actions ---
     translateSelected() { openTranslatePopup(_selText, _selContext); },
     highlightSelected(color) { saveHighlight(color, false); },
     noteSelected() { saveHighlight('yellow', true); },
@@ -1015,7 +1054,6 @@
       hideSelectionPopups();
     },
 
-    // --- Audiobook TTS Bar ---
     toggleTtsBar() {
       if (isPdfCanvasActive()) {
         window.GranthalayApp.toast('ऑडिओ वाचनासाठी वरून "मजकूर" (Reflow) मोड निवडा.');
@@ -1069,10 +1107,13 @@
       `);
     },
 
-    // --- Typography, Theme & Page Flip Sheet (Aa) ---
+    // --- Typography, Theme, Page Curl & Sound Sheet (Aa) ---
     openAppearanceSheet() {
       const p = window.GranthalayDB.getPrefsSync();
-      window.GranthalayApp.openSheet('वाचन मांडणी (Display & Fonts)', `
+      const sndOn = p.flipSound !== false;
+      const sndVolPct = Math.round((typeof p.flipSoundVol === 'number' ? p.flipSoundVol : 0.14) * 100);
+
+      window.GranthalayApp.openSheet('वाचन सेटिंग्ज (Fonts, 3D Flip & Sound)', `
         <div class="sheet-sec-lbl">थीम (Reading Theme)</div>
         <div class="theme-swatches">
           <button type="button" class="theme-swatch sw-amoled ${p.theme === 'amoled' ? 'active' : ''}" onclick="GranthalayReader.updatePref('theme','amoled')">AMOLED काळा</button>
@@ -1083,10 +1124,30 @@
 
         <div class="sheet-sec-lbl">पान उलटण्याची पद्धत (Page Flip)</div>
         <div class="seg-row">
-          <button type="button" class="seg-btn ${p.pageMode === 'flip' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','flip')">📖 3D फ्लिप</button>
+          <button type="button" class="seg-btn ${p.pageMode === 'flip' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','flip')">📖 3D कर्ल</button>
           <button type="button" class="seg-btn ${p.pageMode === 'slide' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','slide')">↔ स्लाइड</button>
           <button type="button" class="seg-btn ${p.pageMode === 'scroll' ? 'active' : ''}" onclick="GranthalayReader.updatePref('pageMode','scroll')">↕ स्क्रोल</button>
         </div>
+
+        <div class="sheet-toggle-row">
+          <div>
+            <div class="st-title">पान उलटण्याचा सौम्य आवाज</div>
+            <div class="st-sub">कागद पलटल्यासारखा खूप हलका आवाज</div>
+          </div>
+          <button type="button" class="switch ${sndOn ? 'on' : ''}" onclick="GranthalayReader.updatePref('flipSound', ${!sndOn})"></button>
+        </div>
+
+        ${sndOn ? `
+          <div class="sheet-sec-lbl" style="display:flex;justify-content:space-between;align-items:center">
+            <span>आवाजाची पातळी: <strong id="lbl-sv">${sndVolPct}%</strong></span>
+            <button type="button" class="chip-mini" onclick="PageCurl && PageCurl.playSoftPageSound(1.0)">🔊 तपासा</button>
+          </div>
+          <div class="slider-row">
+            <span>कमी</span>
+            <input type="range" min="4" max="40" step="2" value="${sndVolPct}" oninput="document.getElementById('lbl-sv').textContent=this.value+'%';GranthalayReader.updatePref('flipSoundVol',Number(this.value)/100,true)" onchange="PageCurl && PageCurl.playSoftPageSound(1.0)" />
+            <span>मध्यम</span>
+          </div>
+        ` : ''}
 
         <div class="sheet-sec-lbl">अक्षर आकार (Font Size): <strong id="lbl-fs">${p.fontSize}px</strong></div>
         <div class="slider-row">
@@ -1129,6 +1190,10 @@
           <span>🌙</span>
           <input type="range" min="25" max="100" step="5" value="${p.brightness}" oninput="document.getElementById('lbl-br').textContent=this.value+'%';GranthalayReader.updatePref('brightness',Number(this.value),true)" />
           <span>☀️</span>
+        </div>
+
+        <div style="margin-top:16px">
+          <button type="button" class="btn btn-secondary btn-block" onclick="GranthalayApp.closeSheet();GranthalayReader.closeReader()">📚 लायब्ररीत परत जा</button>
         </div>
       `);
     },
@@ -1268,7 +1333,6 @@
       window.GranthalayApp.toast('टीप अपडेट झाली!');
     },
 
-    // --- Full-Book Search ---
     openSearchSheet() {
       if (!_book) return;
       window.GranthalayApp.openSheet('पुस्तकात शोध (Search)', `
@@ -1323,7 +1387,6 @@
       `).join('');
     },
 
-    // --- Export Book Highlights & Notes (.md file) ---
     exportBookNotes() {
       if (!_book) return;
       const lines = [
@@ -1354,6 +1417,32 @@
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
       window.GranthalayApp.toast('नोट्स फाईल डाऊनलोड झाली!');
     }
+  };
+
+  // --- Native Android Hardware Back Button Handler ---
+  window.__granthalayBackPressed = function () {
+    const sh = $('bottom-sheet');
+    if (sh && !sh.classList.contains('hidden')) {
+      window.GranthalayApp.closeSheet();
+      return 'handled';
+    }
+    const pop = $('reader-trans-popup');
+    const bar = $('reader-sel-bar');
+    if ((pop && !pop.classList.contains('hidden')) || (bar && !bar.classList.contains('hidden'))) {
+      hideSelectionPopups();
+      return 'handled';
+    }
+    const readerView = $('view-reader');
+    if (readerView && !readerView.classList.contains('hidden')) {
+      Reader.closeReader();
+      return 'handled';
+    }
+    const libView = $('view-library');
+    if (libView && libView.classList.contains('hidden')) {
+      window.GranthalayApp.showView('library');
+      return 'handled';
+    }
+    return 'exit';
   };
 
   window.GranthalayReader = Reader;

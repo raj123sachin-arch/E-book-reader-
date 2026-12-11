@@ -98,6 +98,7 @@
           <button type="button" id="btn-reader-dual" class="chip-mini" title="परिच्छेद-दर-परिच्छेद अनुवाद" onclick="GranthalayReader.toggleDualView()">अ/A</button>
           <button type="button" id="btn-reader-tapword" class="chip-mini" title="शब्दावर टॅप करून अर्थ पहा" onclick="GranthalayReader.toggleTapWordMode()">शब्द</button>
           <button type="button" id="btn-reader-bookmark" class="icon-btn sm" title="बुकमार्क" onclick="GranthalayReader.toggleBookmark()">🔖</button>
+          <button type="button" class="chip-mini" title="फॉन्ट, थीम व आवाज सेटिंग्ज" onclick="GranthalayReader.openAppearanceSheet()">Aa</button>
         </div>
       </header>
 
@@ -164,6 +165,10 @@
         </div>
       </footer>
 
+      <!-- Always-Reachable Floating Menu Pill & Mini Page Indicator (visible when chrome is hidden) -->
+      <button type="button" id="reader-floating-pill" class="reader-floating-pill hidden" title="मेनू व सेटिंग्ज उघडा" onclick="event.stopPropagation();GranthalayReader.showChrome()">⚙️ मेनू</button>
+      <div id="reader-mini-page" class="reader-mini-page hidden">पान 1/1</div>
+
       <!-- Left-Edge Brightness Dimmer & HUD -->
       <div id="brightness-overlay" class="brightness-overlay"></div>
       <div id="brightness-hud" class="brightness-hud hidden">☀️ उजेड 100%</div>
@@ -206,6 +211,7 @@
   <script src="./zip_epub.js"></script>
   <script src="./translator.js"></script>
   <script src="./tts_engine.js"></script>
+  <script src="./page_curl.js"></script>
   <script src="./reader.js"></script>
   <script src="./app.js"></script>
 </body>
