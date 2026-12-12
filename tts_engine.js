@@ -178,7 +178,7 @@
       _sentences = [];
       _curIdx = 0;
       if (!containerEl) return 0;
-      const blocks = Array.from(containerEl.querySelectorAll('p.gr-p, blockquote.gr-quote, h1.gr-h, h2.gr-h, h3.gr-h, h4.gr-h'));
+      const blocks = Array.from(containerEl.querySelectorAll('p.gr-p, blockquote.gr-quote, h1.gr-h, h2.gr-h, h3.gr-h, h4.gr-h, li'));
       for (const blk of blocks) {
         const txt = blk.textContent.replace(/\s+/g, ' ').trim();
         if (!txt) continue;
@@ -186,6 +186,34 @@
         for (const s of sents) {
           _sentences.push({ el: blk, text: s });
         }
+      }
+      return _sentences.length;
+    },
+
+    prepareFromPdfTextLayer(layerEl, fallbackPlainText) {
+      this.stop(true);
+      _sentences = [];
+      _curIdx = 0;
+      const spans = layerEl ? Array.from(layerEl.querySelectorAll('.pdf-tl-span')) : [];
+      if (spans.length > 0) {
+        // Group consecutive spans into readable lines/sentences while keeping direct DOM reference for highlighting!
+        let curText = '';
+        let curEl = null;
+        for (const sp of spans) {
+          const t = sp.textContent.replace(/\s+/g, ' ').trim();
+          if (!t) continue;
+          if (!curEl) curEl = sp;
+          curText += (curText ? ' ' : '') + t;
+          if (/[.!?।॥]$/.test(t) || curText.length >= 130) {
+            _sentences.push({ el: curEl, text: curText.trim() });
+            curText = '';
+            curEl = null;
+          }
+        }
+        if (curText.trim()) _sentences.push({ el: curEl, text: curText.trim() });
+      } else if (fallbackPlainText) {
+        const sents = splitSentences(fallbackPlainText);
+        for (const s of sents) _sentences.push({ el: null, text: s });
       }
       return _sentences.length;
     },

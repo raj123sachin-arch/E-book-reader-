@@ -678,7 +678,20 @@
         </div>
 
         <div class="set-card">
-          <div class="set-title">ग्रंथालय (Granthalay) v2.0 • टप्पा १</div>
+          <div class="set-title">PDF वाचन प्राधान्य (Original Book Fidelity)</div>
+          <div class="sheet-sec-lbl">PDF उघडण्याचा डिफॉल्ट मोड</div>
+          <div class="seg-row two">
+            <button type="button" class="seg-btn ${p.pdfViewMode !== 'reflow' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('pdfViewMode','canvas')">📄 मूळ पुस्तक पान (शिफारस)</button>
+            <button type="button" class="seg-btn ${p.pdfViewMode === 'reflow' ? 'active' : ''}" onclick="GranthalayApp.updateSettingPref('pdfViewMode','reflow')">🔤 मोठी अक्षरे (Reflow)</button>
+          </div>
+          <div class="sheet-toggle-row">
+            <div><div class="st-title">PDF ला थीम रंग लागू करा</div><div class="st-sub">रात्री काळ्या/वॉर्म थीमवर मूळ PDF पानाला मऊ रंग</div></div>
+            <button type="button" class="switch ${p.pdfThemeFilter !== false ? 'on' : ''}" onclick="GranthalayApp.updateSettingPref('pdfThemeFilter', ${p.pdfThemeFilter === false})"></button>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="set-title">ग्रंथालय (Granthalay) v2.1 • मूळ पुस्तक अचूकता</div>
           <div class="set-sub">वेगवान IndexedDB v2 इंजिन • ऑटो-स्क्रोल • फोकस मोड • वाचन पट्टी • कागदी पोत • कस्टम फॉन्ट • डिस्लेक्सिया मोड • लँडस्केप व पूर्ण-स्क्रीन • दैनिक वाचन ध्येय व स्ट्रीक डॅशबोर्ड • 3D पेपर कर्ल व सौम्य आवाज.</div>
         </div>
       `;

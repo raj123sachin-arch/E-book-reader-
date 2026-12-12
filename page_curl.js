@@ -244,10 +244,15 @@
       const cvs = document.getElementById('reader-pdf-canvas');
       if (!cvs) return document.createElement('div');
       const wrap = document.createElement('div');
-      wrap.style.cssText = 'width:100%;height:100%;display:flex;align-items:flex-start;justify-content:center;padding-top:26px;background:' + _colors.pageBg;
+      const cvsFilter = window.getComputedStyle ? window.getComputedStyle(cvs).filter : 'none';
+      const pdfWrap = document.getElementById('reader-pdf-wrap');
+      const padTop = pdfWrap ? Math.max(0, Math.round(cvs.getBoundingClientRect().top - pdfWrap.getBoundingClientRect().top)) : 16;
+      wrap.style.cssText = `width:100%;height:100%;display:flex;align-items:flex-start;justify-content:center;padding-top:${padTop}px;background:${_colors.pageBg};overflow:hidden;`;
       const img = document.createElement('img');
-      img.src = cvs.toDataURL('image/jpeg', 0.80);
-      img.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;display:block;';
+      img.src = cvs.toDataURL('image/jpeg', 0.84);
+      const dispW = cvs.style.width || (cvs.clientWidth + 'px');
+      const dispH = cvs.style.height || (cvs.clientHeight + 'px');
+      img.style.cssText = `width:${dispW};height:${dispH};max-width:100%;object-fit:contain;display:block;border-radius:6px;filter:${cvsFilter || 'none'};`;
       wrap.appendChild(img);
       return wrap;
     }
@@ -525,8 +530,16 @@
         _underHold.innerHTML = '';
         setCurlingPage(snapshotEl, isPdfCanvas);
         drawCurlFrame(_W - 4, _H - 2);
-        if (onSwitchUnderneath) onSwitchUnderneath();
-        animateArc(0.02, 1.0, 440, onComplete);
+        const maybePromise = onSwitchUnderneath ? onSwitchUnderneath() : null;
+        if (isPdfCanvas && maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(() => {
+            if (_active) animateArc(0.02, 1.0, 420, onComplete);
+          }).catch(() => {
+            if (_active) animateArc(0.02, 1.0, 420, onComplete);
+          });
+        } else {
+          animateArc(0.02, 1.0, 440, onComplete);
+        }
       } else {
         _underHold.style.background = _colors.pageBg;
         _underHold.innerHTML = '';

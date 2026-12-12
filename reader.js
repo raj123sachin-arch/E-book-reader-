@@ -22,6 +22,8 @@
   let _pdfDoc = null;
   let _pdfPage = 1;
   let _pdfZoom = 1.0;
+  let _pdfRenderId = 0;
+  let _measureCtx = null;
   let _bookmarks = [];
   let _highlights = [];
   let _dualRunId = 0;
@@ -62,6 +64,7 @@
 
     const theme = p.theme || 'amoled';
     root.setAttribute('data-reader-theme', theme);
+    root.classList.toggle('pdf-themed', p.pdfThemeFilter !== false);
     if (theme === 'custom') {
       root.style.setProperty('--r-bg', p.customBg || '#12161f');
       root.style.setProperty('--r-text', p.customText || '#eaeef5');
@@ -128,7 +131,7 @@
 
   function isPdfCanvasActive() {
     const p = window.GranthalayDB.getPrefsSync();
-    return Boolean(_book && _book.format === 'pdf' && _book.pdfData && (p.pdfViewMode === 'canvas' || (_book.isScannedPdf && p.pdfViewMode !== 'reflow')));
+    return Boolean(_book && _book.format === 'pdf' && _book.pdfData && (p.pdfViewMode !== 'reflow'));
   }
 
   function setChromeVisible(show) {
@@ -459,8 +462,91 @@
     });
   }
 
+  async function ensurePdfReflowUpgraded() {
+    if (!_book || _book.format !== 'pdf' || !_book.pdfData) return;
+    if ((_book.parserVersion || 1) >= (window.BookParser.PDF_PARSER_VERSION || 4)) return;
+    const loader = $('import-loader');
+    const loaderTxt = $('import-loader-text');
+    if (loader) loader.classList.remove('hidden');
+    try {
+      const upgraded = await window.BookParser.reparsePdfBuffer(_book.pdfData, (st) => {
+        if (loaderTxt) loaderTxt.textContent = st;
+      });
+      _book.chapters = upgraded.chapters;
+      _book.totalPages = upgraded.totalPages;
+      _book.isScannedPdf = upgraded.isScannedPdf;
+      _book.parserVersion = upgraded.parserVersion;
+      await window.GranthalayDB.saveBook(_book);
+      initBookPageMap();
+    } catch (_) {}
+    if (loader) loader.classList.add('hidden');
+  }
+
+  function buildPdfTextLayer(tc, cssVp, pdfjsLib, textLayerEl) {
+    if (!textLayerEl) return;
+    textLayerEl.innerHTML = '';
+    textLayerEl.style.width = Math.floor(cssVp.width) + 'px';
+    textLayerEl.style.height = Math.floor(cssVp.height) + 'px';
+
+    if (!tc || !Array.isArray(tc.items) || !tc.items.length) return;
+    if (!_measureCtx) {
+      const mc = document.createElement('canvas');
+      _measureCtx = mc.getContext('2d');
+    }
+
+    const frag = document.createDocumentFragment();
+    const utilTransform = (pdfjsLib && pdfjsLib.Util && pdfjsLib.Util.transform)
+      ? pdfjsLib.Util.transform
+      : (m1, m2) => [
+          m1[0]*m2[0] + m1[2]*m2[1],
+          m1[1]*m2[0] + m1[3]*m2[1],
+          m1[0]*m2[2] + m1[2]*m2[3],
+          m1[1]*m2[2] + m1[3]*m2[3],
+          m1[0]*m2[4] + m1[2]*m2[5] + m1[4],
+          m1[1]*m2[4] + m1[3]*m2[5] + m1[5]
+        ];
+
+    for (const item of tc.items) {
+      const str = item && typeof item.str === 'string' ? item.str : '';
+      if (!str || !str.trim()) continue;
+
+      const tx = utilTransform(cssVp.transform, item.transform);
+      const fontH = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
+      const angle = Math.atan2(tx[1], tx[0]);
+      const left = tx[4];
+      const top = tx[5] - fontH * 0.86;
+
+      const sp = document.createElement('span');
+      sp.className = 'pdf-tl-span';
+      sp.textContent = str.endsWith(' ') ? str : (str + ' ');
+      sp.style.left = left.toFixed(1) + 'px';
+      sp.style.top = top.toFixed(1) + 'px';
+      sp.style.fontSize = fontH.toFixed(1) + 'px';
+      sp.dataset.y = String(Math.round(top));
+
+      let transformStr = '';
+      if (item.width && item.width > 0 && _measureCtx) {
+        _measureCtx.font = `${fontH.toFixed(1)}px sans-serif`;
+        const measured = _measureCtx.measureText(str).width;
+        const targetW = item.width * cssVp.scale;
+        if (measured > 1 && targetW > 1) {
+          const sx = Math.max(0.45, Math.min(2.4, targetW / measured));
+          transformStr += `scaleX(${sx.toFixed(3)})`;
+        }
+      }
+      if (Math.abs(angle) > 0.02) {
+        transformStr += (transformStr ? ' ' : '') + `rotate(${angle.toFixed(4)}rad)`;
+      }
+      if (transformStr) sp.style.transform = transformStr;
+
+      frag.appendChild(sp);
+    }
+    textLayerEl.appendChild(frag);
+  }
+
   async function renderPdfCanvasPage(pageNum) {
     if (!_book || !_book.pdfData) return;
+    const myRender = ++_pdfRenderId;
     const stage = $('reader-stage');
     const scrollBody = $('reader-scroll-body');
     const pdfWrap = $('reader-pdf-wrap');
@@ -469,29 +555,50 @@
     if (pdfWrap) pdfWrap.classList.remove('hidden');
 
     try {
+      const pdfjsLib = await window.BookParser.ensurePdfJs();
       if (!_pdfDoc) {
-        const pdfjsLib = await window.BookParser.ensurePdfJs();
         _pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(_book.pdfData.slice(0)) }).promise;
       }
+      if (myRender !== _pdfRenderId) return;
+
       _pdfPage = Math.max(1, Math.min(_pdfDoc.numPages, pageNum || 1));
       const page = await _pdfDoc.getPage(_pdfPage);
-      const wrapW = Math.max(280, (pdfWrap.clientWidth || window.innerWidth) - 16);
+      if (myRender !== _pdfRenderId) return;
+
+      const wrapW = Math.max(280, (pdfWrap.clientWidth || window.innerWidth) - 12);
       const baseVp = page.getViewport({ scale: 1.0 });
       const fitScale = wrapW / baseVp.width;
+      const cssScale = fitScale * _pdfZoom;
       const dpr = Math.min(3, window.devicePixelRatio || 2);
-      const vp = page.getViewport({ scale: fitScale * _pdfZoom * dpr });
+      const cssVp = page.getViewport({ scale: cssScale });
+      const renderVp = page.getViewport({ scale: cssScale * dpr });
 
       const cvs = $('reader-pdf-canvas');
       if (!cvs) return;
-      cvs.width = Math.floor(vp.width);
-      cvs.height = Math.floor(vp.height);
-      cvs.style.width = Math.floor(vp.width / dpr) + 'px';
-      cvs.style.height = Math.floor(vp.height / dpr) + 'px';
+      cvs.width = Math.floor(renderVp.width);
+      cvs.height = Math.floor(renderVp.height);
+      const dispW = Math.floor(cssVp.width);
+      const dispH = Math.floor(cssVp.height);
+      cvs.style.width = dispW + 'px';
+      cvs.style.height = dispH + 'px';
 
       const ctx = cvs.getContext('2d');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, cvs.width, cvs.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+      if (myRender !== _pdfRenderId) return;
+
+      // Build aligned transparent interactive TextLayer right over the authentic PDF page!
+      const textLayerEl = $('reader-pdf-textlayer');
+      try {
+        const tc = await page.getTextContent();
+        if (myRender !== _pdfRenderId) return;
+        buildPdfTextLayer(tc, cssVp, pdfjsLib, textLayerEl);
+        if (window.TTS) {
+          const fallbackChap = _book.chapters[_pdfPage - 1];
+          window.TTS.prepareFromPdfTextLayer(textLayerEl, fallbackChap ? fallbackChap.text : '');
+        }
+      } catch (_) {}
 
       const zoomLbl = $('pdf-zoom-lbl');
       if (zoomLbl) zoomLbl.textContent = Math.round(_pdfZoom * 100) + '%';
@@ -696,7 +803,18 @@
     while (end < text.length && isWordChar(text[end])) end++;
     const word = text.slice(start, end).trim();
     if (!word) return null;
-    const pEl = range.startContainer.parentElement ? range.startContainer.parentElement.closest('p, blockquote') : null;
+    const parent = range.startContainer.parentElement;
+    if (parent && parent.classList && parent.classList.contains('pdf-tl-span')) {
+      const y0 = Number(parent.dataset.y || 0);
+      const layer = $('reader-pdf-textlayer');
+      let lineTxt = parent.textContent.trim();
+      if (layer) {
+        const sibs = Array.from(layer.querySelectorAll('.pdf-tl-span')).filter((s) => Math.abs(Number(s.dataset.y || 0) - y0) <= 12);
+        if (sibs.length) lineTxt = sibs.map((s) => s.textContent.trim()).join(' ').slice(0, 220);
+      }
+      return { word, context: lineTxt || word };
+    }
+    const pEl = parent ? parent.closest('p, blockquote, li, td, th') : null;
     return { word, context: pEl ? pEl.textContent.trim().slice(0, 220) : word };
   }
 
@@ -950,7 +1068,7 @@
       }
 
       const p = window.GranthalayDB.getPrefsSync();
-      if (p.tapWordMode && !isPdfCanvasActive()) {
+      if (p.tapWordMode) {
         const hit = getWordAtPoint(e.clientX, e.clientY);
         if (hit && hit.word) {
           openTranslatePopup(hit.word, hit.context);
@@ -1021,7 +1139,8 @@
         return;
       }
 
-      if (book.format === 'pdf' && book.pdfData && (book.parserVersion || 1) < (window.BookParser.PDF_PARSER_VERSION || 3)) {
+      const curPrefsForOpen = window.GranthalayDB.getPrefsSync();
+      if (book.format === 'pdf' && book.pdfData && curPrefsForOpen.pdfViewMode === 'reflow' && (book.parserVersion || 1) < (window.BookParser.PDF_PARSER_VERSION || 4)) {
         const loader = $('import-loader');
         const loaderTxt = $('import-loader-text');
         if (loader) loader.classList.remove('hidden');
@@ -1092,6 +1211,16 @@
       window.TTS.bindCallbacks({
         onStateChange: (st) => renderTtsMiniBar(st),
         onChapterFinished: () => {
+          if (isPdfCanvasActive()) {
+            if (_book && _pdfPage < (_book.totalPages || 1)) {
+              renderPdfCanvasPage(_pdfPage + 1).then(() => {
+                setTimeout(() => window.TTS.start(), 320);
+              });
+            } else {
+              window.GranthalayApp.toast('ऑडिओ वाचन पूर्ण झाले!');
+            }
+            return;
+          }
           if (_book && _chapterIdx < _book.chapters.length - 1) {
             renderChapter(_chapterIdx + 1, 0).then(() => {
               setTimeout(() => window.TTS.start(), 380);
@@ -1209,7 +1338,11 @@
     },
 
     ensureElementVisible(el) {
-      if (!el || isPdfCanvasActive()) return;
+      if (!el) return;
+      if (isPdfCanvasActive()) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
       const p = window.GranthalayDB.getPrefsSync();
       if (p.pageMode === 'scroll') {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1227,7 +1360,12 @@
 
     async toggleDualView() {
       if (isPdfCanvasActive()) {
-        window.GranthalayApp.toast('द्विभाषिक अनुवादासाठी वरून "मजकूर" (Reflow) मोड निवडा.');
+        const curPg = _pdfPage || 1;
+        await ensurePdfReflowUpgraded();
+        await window.GranthalayDB.savePrefs({ pdfViewMode: 'reflow', dualView: true });
+        this.syncTopButtons();
+        jumpToGlobalPage(curPg);
+        window.GranthalayApp.toast('द्विभाषिक अनुवादासाठी मजकूर मोड सुरू केला.');
         return;
       }
       const p = window.GranthalayDB.getPrefsSync();
@@ -1262,6 +1400,7 @@
       if (next === 'canvas') {
         await renderPdfCanvasPage(currentPdfPg);
       } else {
+        await ensurePdfReflowUpgraded();
         jumpToGlobalPage(currentPdfPg);
       }
     },
@@ -1314,16 +1453,20 @@
     },
 
     toggleTtsBar() {
-      if (isPdfCanvasActive()) {
-        window.GranthalayApp.toast('ऑडिओ वाचनासाठी वरून "मजकूर" (Reflow) मोड निवडा.');
-        return;
-      }
       _ttsBarOpen = !_ttsBarOpen;
       if (_ttsBarOpen) {
-        const p = window.GranthalayDB.getPrefsSync();
-        const host = p.pageMode === 'scroll' ? $('reader-scroll-content') : $('reader-columns');
-        if (window.TTS.getState().total === 0) window.TTS.prepareFromContainer(host);
-        window.TTS.start();
+        if (isPdfCanvasActive()) {
+          const fallbackChap = _book && _book.chapters[_pdfPage - 1];
+          window.TTS.prepareFromPdfTextLayer($('reader-pdf-textlayer'), fallbackChap ? fallbackChap.text : '');
+        } else {
+          const p = window.GranthalayDB.getPrefsSync();
+          const host = p.pageMode === 'scroll' ? $('reader-scroll-content') : $('reader-columns');
+          if (window.TTS.getState().total === 0) window.TTS.prepareFromContainer(host);
+        }
+        if (!window.TTS.start()) {
+          window.GranthalayApp.toast('या पानावर वाचण्यायोग्य मजकूर सापडला नाही.');
+          _ttsBarOpen = false;
+        }
       } else {
         window.TTS.stop();
       }
@@ -1440,6 +1583,13 @@
             <input type="range" min="25" max="100" step="5" value="${p.brightness}" oninput="document.getElementById('lbl-br').textContent=this.value+'%';GranthalayReader.updatePref('brightness',Number(this.value),true)" />
             <span>☀️</span>
           </div>
+
+          ${_book && _book.format === 'pdf' ? `
+            <div class="sheet-toggle-row">
+              <div><div class="st-title">PDF ला थीम रंग लागू करा</div><div class="st-sub">AMOLED/सेपियावर डोळ्यांना आराम; बंद केल्यास मूळ पांढरे पान</div></div>
+              <button type="button" class="switch ${p.pdfThemeFilter !== false ? 'on' : ''}" onclick="GranthalayReader.updatePref('pdfThemeFilter', ${p.pdfThemeFilter === false})"></button>
+            </div>
+          ` : ''}
 
           <div class="sheet-toggle-row">
             <div><div class="st-title">डाव्या कडेवरून उजेड स्वाईप</div><div class="st-sub">बंद केल्यास स्वाईपने उजेड कधीच बदलणार नाही</div></div>

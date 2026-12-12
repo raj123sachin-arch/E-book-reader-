@@ -1,15 +1,15 @@
 /* ============================================================================
-   ग्रंथालय (Granthalay) — Complete EPUB, PDF & TXT Book Parser (zip_epub.js v1.3)
-   - EPUB: Bundled offline JSZip + native fallback + preserves real HTML tables & images.
-   - PDF: Bundled offline PDF.js — extracts:
-       1) Clean paragraphs (using 25th-percentile line gap + font-size + line-width)
-       2) Text-based tables -> real bordered HTML <table>
-       3) Embedded raster images / screenshot tables -> crisp cropped inline <img>
-          placed at exact original Y-position between paragraphs!
+   ग्रंथालय (Granthalay) — Complete EPUB, PDF & TXT Book Parser (zip_epub.js v2.1)
+   - EPUB: Preserves authentic book formatting — Bold, Italic, Underline, Headings,
+     Lists (ul/ol), Line breaks (<br>), Dividers (<hr>), Centered titles,
+     Bordered HTML Tables (with colspan/rowspan & rich cells) & ALL Embedded Images.
+   - PDF (Parser v4): Preserves Heading sizes (<h3>/<h4>), Bold/Italic inline runs,
+     real bordered HTML Tables for multi-column rows, Embedded Image/Table crops
+     at exact Y-positions, and keeps full binary for Original Page + TextLayer mode!
    - TXT/MD/HTML: Smart Marathi & English chapter detection + crisp cover gen.
    ============================================================================ */
 (function () {
-  const PDF_PARSER_VERSION = 3;
+  const PDF_PARSER_VERSION = 4;
 
   function escHtml(s) {
     return String(s || '')
@@ -228,15 +228,21 @@
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
 
-  // --- Render Clean Bordered HTML Table from 2D Row Array ---
-  function buildHtmlTable(rowsArray, firstRowHeader) {
+  // --- Render Clean Bordered HTML Table (supports rich inline HTML & colspan/rowspan) ---
+  function buildHtmlTable(rowsArray, firstRowHeader, isRichHtml) {
     if (!rowsArray || !rowsArray.length) return '';
-    const maxCols = Math.max(...rowsArray.map((r) => r.length));
     const renderRow = (cells, isHead) => {
-      const tag = isHead ? 'th' : 'td';
-      const padded = cells.slice();
-      while (padded.length < maxCols) padded.push('');
-      return '<tr>' + padded.map((c) => `<${tag}>${escHtml(c)}</${tag}>`).join('') + '</tr>';
+      return '<tr>' + cells.map((cell) => {
+        if (cell && typeof cell === 'object' && 'html' in cell) {
+          const tag = cell.isTh || isHead ? 'th' : 'td';
+          const cs = cell.colspan > 1 ? ` colspan="${cell.colspan}"` : '';
+          const rs = cell.rowspan > 1 ? ` rowspan="${cell.rowspan}"` : '';
+          return `<${tag}${cs}${rs}>${cell.html}</${tag}>`;
+        }
+        const tag = isHead ? 'th' : 'td';
+        const val = isRichHtml ? String(cell || '') : escHtml(cell || '');
+        return `<${tag}>${val}</${tag}>`;
+      }).join('') + '</tr>';
     };
     let html = '<div class="gr-table-wrap"><table class="gr-table">';
     if (firstRowHeader && rowsArray.length > 1) {
@@ -252,7 +258,69 @@
     return html;
   }
 
-  // --- Clean XHTML / HTML Chapter into Safe Structured Paragraphs & Tables ---
+  // --- Safe Recursive Inline HTML Sanitizer (Preserves Bold, Italic, Underline, br, sup/sub, inline img!) ---
+  function sanitizeInlineHtml(rootNode) {
+    if (!rootNode) return '';
+    let out = '';
+    const children = Array.from(rootNode.childNodes);
+    for (const node of children) {
+      if (node.nodeType === 3) {
+        const txt = node.nodeValue.replace(/[\r\n\t]+/g, ' ');
+        out += escHtml(txt);
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'br') {
+        out += '<br />';
+        continue;
+      }
+      if (tag === 'img') {
+        const src = node.getAttribute('src');
+        if (src && (src.startsWith('data:') || src.startsWith('http'))) {
+          out += `<img class="gr-book-img gr-inline-img" src="${src}" alt="" />`;
+        }
+        continue;
+      }
+      const inner = sanitizeInlineHtml(node);
+      if (!inner) continue;
+
+      if (tag === 'strong' || tag === 'b') { out += `<strong>${inner}</strong>`; continue; }
+      if (tag === 'em' || tag === 'i' || tag === 'cite') { out += `<em>${inner}</em>`; continue; }
+      if (tag === 'u' || tag === 'ins') { out += `<u>${inner}</u>`; continue; }
+      if (tag === 's' || tag === 'del' || tag === 'strike') { out += `<del>${inner}</del>`; continue; }
+      if (tag === 'sup') { out += `<sup>${inner}</sup>`; continue; }
+      if (tag === 'sub') { out += `<sub>${inner}</sub>`; continue; }
+      if (tag === 'code' || tag === 'tt' || tag === 'kbd') { out += `<code class="gr-code">${inner}</code>`; continue; }
+      if (tag === 'mark') { out += `<mark class="gr-hl gr-hl-yellow">${inner}</mark>`; continue; }
+
+      // Preserve inline CSS bold/italic/underline on <span> / <a> / <font>
+      const st = (node.getAttribute('style') || '').toLowerCase();
+      const cls = (node.getAttribute('class') || '').toLowerCase();
+      let wrapped = inner;
+      if (/font-weight\s*:\s*(bold|[6-9]00)/.test(st) || /\b(bold|strong|head|title)\b/.test(cls)) {
+        wrapped = `<strong>${wrapped}</strong>`;
+      }
+      if (/font-style\s*:\s*italic/.test(st) || /\bitalic\b/.test(cls)) {
+        wrapped = `<em>${wrapped}</em>`;
+      }
+      if (/text-decoration[^;]*underline/.test(st) || /\bunderline\b/.test(cls)) {
+        wrapped = `<u>${wrapped}</u>`;
+      }
+      out += wrapped;
+    }
+    return out.replace(/[ ]{2,}/g, ' ').trim();
+  }
+
+  function isCenteredNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const st = (node.getAttribute('style') || '').toLowerCase();
+    const al = (node.getAttribute('align') || '').toLowerCase();
+    const cls = (node.getAttribute('class') || '').toLowerCase();
+    return al === 'center' || /text-align\s*:\s*center/.test(st) || /\bcenter\b/.test(cls);
+  }
+
+  // --- Clean XHTML / HTML Chapter into Authentic Rich Paragraphs, Lists, Tables & Images ---
   async function sanitizeChapterHtml(rawXhtml, chapterPath, zip) {
     const parser = new DOMParser();
     let doc = parser.parseFromString(rawXhtml, 'application/xhtml+xml');
@@ -264,6 +332,7 @@
 
     body.querySelectorAll('script, style, link, meta, iframe, object, embed, form, nav').forEach((n) => n.remove());
 
+    // Resolve ALL embedded EPUB images (including SVG <image>) to inline base64 dataURLs
     const imgs = Array.from(body.querySelectorAll('img, image'));
     for (const img of imgs) {
       const src = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
@@ -271,7 +340,7 @@
         const full = resolvePath(chapterPath, src);
         try {
           const u8 = await zip.bytes(full);
-          if (u8 && u8.length < 2.5 * 1024 * 1024) {
+          if (u8 && u8.length < 3.5 * 1024 * 1024) {
             const dataUrl = `data:${guessMime(full)};base64,${uint8ToBase64(u8)}`;
             if (img.tagName.toLowerCase() === 'image') {
               const newImg = doc.createElement('img');
@@ -303,6 +372,11 @@
         }
         if (node.nodeType !== 1) continue;
         const tag = node.tagName.toLowerCase();
+
+        if (tag === 'hr') {
+          blocks.push('<hr class="gr-hr" />');
+          continue;
+        }
         if (tag === 'img') {
           const src = node.getAttribute('src');
           if (src) blocks.push(`<figure class="gr-fig"><img class="gr-book-img" src="${src}" alt="" /></figure>`);
@@ -315,49 +389,75 @@
           for (const tr of trs) {
             const cells = Array.from(tr.children).filter((c) => c.tagName && /^(td|th)$/i.test(c.tagName));
             if (cells.some((c) => c.tagName.toLowerCase() === 'th')) hasTh = true;
-            const rowVals = cells.map((c) => c.textContent.replace(/\s+/g, ' ').trim());
-            if (rowVals.some(Boolean)) tableRows.push(rowVals);
+            const rowVals = cells.map((c) => ({
+              html: sanitizeInlineHtml(c),
+              isTh: c.tagName.toLowerCase() === 'th',
+              colspan: parseInt(c.getAttribute('colspan') || '1', 10) || 1,
+              rowspan: parseInt(c.getAttribute('rowspan') || '1', 10) || 1
+            }));
+            if (rowVals.some((c) => c.html)) tableRows.push(rowVals);
           }
           if (tableRows.length) {
-            blocks.push(buildHtmlTable(tableRows, hasTh));
+            blocks.push(buildHtmlTable(tableRows, hasTh, true));
           }
           continue;
         }
-        if (['h1', 'h2', 'h3', 'h4'].includes(tag)) {
-          const txt = node.textContent.replace(/\s+/g, ' ').trim();
-          if (txt) {
-            if (!detectedTitle) detectedTitle = txt;
-            blocks.push(`<${tag} class="gr-h" data-p="${pCounter++}">${escHtml(txt)}</${tag}>`);
+        if (tag === 'ul' || tag === 'ol') {
+          const lis = Array.from(node.children).filter((c) => c.tagName && c.tagName.toLowerCase() === 'li');
+          if (lis.length) {
+            const liHtml = lis.map((li) => {
+              const rich = sanitizeInlineHtml(li);
+              return rich ? `<li data-p="${pCounter++}">${rich}</li>` : '';
+            }).filter(Boolean).join('');
+            if (liHtml) blocks.push(`<${tag} class="gr-list">${liHtml}</${tag}>`);
           }
           continue;
         }
-        if (['p', 'blockquote', 'li', 'pre'].includes(tag)) {
-          const innerImg = node.querySelector('img');
-          if (innerImg && innerImg.getAttribute('src')) {
-            blocks.push(`<figure class="gr-fig"><img class="gr-book-img" src="${innerImg.getAttribute('src')}" alt="" /></figure>`);
+        if (['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag)) {
+          const plain = node.textContent.replace(/\s+/g, ' ').trim();
+          const rich = sanitizeInlineHtml(node);
+          if (rich) {
+            if (!detectedTitle && plain) detectedTitle = plain;
+            const outTag = (tag === 'h5' || tag === 'h6') ? 'h4' : tag;
+            const ctr = isCenteredNode(node) ? ' gr-center' : '';
+            blocks.push(`<${outTag} class="gr-h${ctr}" data-p="${pCounter++}">${rich}</${outTag}>`);
           }
-          const txt = node.textContent.replace(/\s+/g, ' ').trim();
-          if (txt) {
-            const cls = tag === 'blockquote' ? 'gr-quote' : 'gr-p';
+          continue;
+        }
+        if (tag === 'pre') {
+          const codeTxt = node.textContent || '';
+          if (codeTxt.trim()) {
+            blocks.push(`<pre class="gr-pre" data-p="${pCounter++}">${escHtml(codeTxt)}</pre>`);
+          }
+          continue;
+        }
+        if (['p', 'blockquote', 'li'].includes(tag)) {
+          const rich = sanitizeInlineHtml(node);
+          if (rich) {
+            const ctr = isCenteredNode(node) ? ' gr-center' : '';
+            const cls = tag === 'blockquote' ? `gr-quote${ctr}` : `gr-p${ctr}`;
             const outTag = tag === 'blockquote' ? 'blockquote' : 'p';
-            blocks.push(`<${outTag} class="${cls}" data-p="${pCounter++}">${escHtml(txt)}</${outTag}>`);
+            blocks.push(`<${outTag} class="${cls}" data-p="${pCounter++}">${rich}</${outTag}>`);
           }
           continue;
         }
-        if (['div', 'section', 'article', 'main', 'header', 'aside', 'ul', 'ol', 'figure', 'svg'].includes(tag)) {
+        if (['div', 'section', 'article', 'main', 'header', 'aside', 'figure', 'figcaption', 'svg', 'dl', 'dd', 'dt'].includes(tag)) {
           const hasBlockChild = Array.from(node.children).some((c) =>
-            ['p', 'div', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'ul', 'ol', 'li', 'blockquote', 'img', 'figure', 'table'].includes(c.tagName.toLowerCase())
+            ['p', 'div', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'img', 'figure', 'table', 'pre', 'hr'].includes(c.tagName.toLowerCase())
           );
           if (hasBlockChild) {
             walkBlocks(node);
           } else {
-            const txt = node.textContent.replace(/\s+/g, ' ').trim();
-            if (txt) blocks.push(`<p class="gr-p" data-p="${pCounter++}">${escHtml(txt)}</p>`);
+            const rich = sanitizeInlineHtml(node);
+            if (rich) {
+              const ctr = isCenteredNode(node) ? ' gr-center' : '';
+              blocks.push(`<p class="gr-p${ctr}" data-p="${pCounter++}">${rich}</p>`);
+            }
           }
           continue;
         }
-        const fallbackTxt = node.textContent.replace(/\s+/g, ' ').trim();
-        if (fallbackTxt) blocks.push(`<p class="gr-p" data-p="${pCounter++}">${escHtml(fallbackTxt)}</p>`);
+        const fallbackRich = sanitizeInlineHtml(node);
+        if (fallbackRich) blocks.push(`<p class="gr-p" data-p="${pCounter++}">${fallbackRich}</p>`);
       }
     }
 
@@ -511,7 +611,6 @@
     return window.pdfjsLib;
   }
 
-  // --- 2D Affine Matrix Multiply for PDF CTM Tracking ---
   function matMul(m1, m2) {
     return [
       m1[0] * m2[0] + m1[2] * m2[1],
@@ -579,8 +678,7 @@
           const minY = Math.min(...ys), maxY = Math.max(...ys);
           const w = maxX - minX;
           const h = maxY - minY;
-          // Keep real tables/diagrams/photos; ignore 1px lines/tiny bullets and full-page scans
-          if (w >= 42 && h >= 18 && !(w > pageW * 0.94 && h > pageH * 0.94)) {
+          if (w >= 36 && h >= 14 && !(w > pageW * 0.94 && h > pageH * 0.94)) {
             rawBoxes.push({ minX, minY, maxX, maxY, w, h });
           }
         }
@@ -588,7 +686,6 @@
 
       if (!rawBoxes.length) return [];
 
-      // Merge overlapping / tiled image chunks into single clean bounding boxes
       const merged = [];
       for (const b of rawBoxes) {
         let joined = false;
@@ -607,8 +704,7 @@
         if (!joined) merged.push(Object.assign({}, b));
       }
 
-      // Render page ONCE at crisp 1.65x scale to crop each embedded table/image cleanly
-      const renderScale = 1.65;
+      const renderScale = 1.8;
       const vp = page.getViewport({ scale: renderScale });
       const cvs = document.createElement('canvas');
       cvs.width = Math.max(1, Math.round(vp.width));
@@ -619,7 +715,7 @@
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
       const out = [];
-      for (const box of merged.slice(0, 6)) {
+      for (const box of merged.slice(0, 8)) {
         const vr = vp.convertToViewportRectangle([box.minX, box.minY, box.maxX, box.maxY]);
         const sx = Math.max(0, Math.floor(Math.min(vr[0], vr[2])) - 5);
         const sy = Math.max(0, Math.floor(Math.min(vr[1], vr[3])) - 5);
@@ -627,13 +723,13 @@
         const ey = Math.min(cvs.height, Math.ceil(Math.max(vr[1], vr[3])) + 5);
         const sw = ex - sx;
         const sh = ey - sy;
-        if (sw < 40 || sh < 20) continue;
+        if (sw < 36 || sh < 16) continue;
 
         const crop = document.createElement('canvas');
         crop.width = sw;
         crop.height = sh;
         crop.getContext('2d').drawImage(cvs, sx, sy, sw, sh, 0, 0, sw, sh);
-        const dataUrl = crop.toDataURL('image/jpeg', 0.88);
+        const dataUrl = crop.toDataURL('image/jpeg', 0.90);
         out.push({ type: 'image', y: box.maxY, src: dataUrl });
       }
       return out;
@@ -642,7 +738,32 @@
     }
   }
 
-  // --- Shared PDF Binary Extraction Engine (used by initial import AND auto-upgrade!) ---
+  // Format styled PDF runs cleanly into inline HTML (<strong> / <em>)
+  function renderStyledRuns(runs) {
+    let html = '';
+    for (const r of runs) {
+      const txt = r.text;
+      if (!txt) continue;
+      let piece = escHtml(txt);
+      if (r.bold && r.italic) piece = `<strong><em>${piece}</em></strong>`;
+      else if (r.bold) piece = `<strong>${piece}</strong>`;
+      else if (r.italic) piece = `<em>${piece}</em>`;
+      html += piece;
+    }
+    return html.replace(/[ ]{2,}/g, ' ').trim();
+  }
+
+  function detectPdfItemStyle(fontName, stylesMap) {
+    const fn = String(fontName || '');
+    const st = (stylesMap && stylesMap[fn]) ? stylesMap[fn] : null;
+    const fam = st ? String(st.fontFamily || '') : '';
+    const combo = fn + ' ' + fam;
+    const bold = /(bold|black|heavy|demi|semi|medi|bd|[-_,\s]b\b)/i.test(combo);
+    const italic = /(italic|oblique|slant|[-_,\s]it\b)/i.test(combo);
+    return { bold, italic };
+  }
+
+  // --- Shared PDF Binary Extraction Engine (v4: Headings + Bold/Italic + Tables + Embedded Images) ---
   async function extractPdfChaptersFromBuffer(arrayBuffer, onStatus) {
     const pdfjsLib = await ensurePdfJs();
     const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
@@ -676,10 +797,10 @@
 
     for (let p = 1; p <= numPages; p++) {
       if (onStatus && (p === 1 || p % 4 === 0 || p === numPages)) {
-        onStatus(`PDF पान, टेबल व फोटो तयार करत आहे... (${p}/${numPages})`);
+        onStatus(`PDF पान, शीर्षके, टेबल व फोटो तयार करत आहे... (${p}/${numPages})`);
       }
 
-      const flowItems = []; // { y, html }
+      const flowItems = [];
       let pagePlain = '';
       let pIdx = 0;
 
@@ -690,7 +811,6 @@
           extractPdfPageImages(page, pdfjsLib)
         ]);
 
-        // 1. Add extracted embedded table/diagram images into Y-sorted flow
         for (const im of imgItems) {
           flowItems.push({
             y: im.y,
@@ -698,22 +818,33 @@
           });
         }
 
-        // 2. Group text items by visual Y-row
+        const stylesMap = tc.styles || {};
         const rawItems = (tc.items || [])
           .filter((it) => it && typeof it.str === 'string' && it.str.length > 0)
-          .map((it) => ({
-            str: it.str,
-            x: it.transform ? it.transform[4] : 0,
-            y: it.transform ? it.transform[5] : 0,
-            h: Math.abs(it.transform ? it.transform[3] : 12) || 12,
-            w: Number(it.width) || 0
-          }));
+          .map((it) => {
+            const st = detectPdfItemStyle(it.fontName, stylesMap);
+            const h = Math.max(6, Math.hypot(it.transform ? it.transform[2] : 0, it.transform ? it.transform[3] : 12) || 12);
+            return {
+              str: it.str,
+              x: it.transform ? it.transform[4] : 0,
+              y: it.transform ? it.transform[5] : 0,
+              h,
+              w: Number(it.width) || 0,
+              bold: st.bold,
+              italic: st.italic
+            };
+          });
 
+        // Compute median body font height on this page
+        const heights = rawItems.filter((x) => x.str.trim().length > 0).map((x) => Math.round(x.h * 2) / 2).sort((a, b) => a - b);
+        const bodyH = heights.length ? heights[Math.floor(heights.length * 0.45)] : 12;
+
+        // Group items into visual rows
         const rows = [];
         for (const it of rawItems) {
           let row = null;
           for (let r = rows.length - 1; r >= Math.max(0, rows.length - 6); r--) {
-            if (Math.abs(rows[r].y - it.y) <= Math.max(4, it.h * 0.42)) {
+            if (Math.abs(rows[r].y - it.y) <= Math.max(4, it.h * 0.44)) {
               row = rows[r];
               break;
             }
@@ -723,6 +854,7 @@
             rows.push(row);
           }
           row.items.push(it);
+          if (it.h > row.h) row.h = it.h;
         }
 
         rows.sort((a, b) => b.y - a.y);
@@ -732,48 +864,94 @@
 
         for (const row of rows) {
           row.items.sort((a, b) => a.x - b.x);
-          const cells = [];
-          let curCell = '';
+          const cells = []; // [{ plain, html }]
+          let curRuns = [];
+          let curPlain = '';
           let prevEndX = null;
           let maxEndX = 0;
+          let boldChars = 0;
+          let totalChars = 0;
+
+          function pushRun(text, bold, italic) {
+            if (!text) return;
+            const last = curRuns[curRuns.length - 1];
+            if (last && last.bold === bold && last.italic === italic) {
+              last.text += text;
+            } else {
+              curRuns.push({ text, bold, italic });
+            }
+          }
+
+          function flushCell() {
+            const pTrim = curPlain.replace(/\s+/g, ' ').trim();
+            if (pTrim) {
+              cells.push({ plain: pTrim, html: renderStyledRuns(curRuns) });
+            }
+            curRuns = [];
+            curPlain = '';
+          }
 
           for (const it of row.items) {
             const piece = it.str;
+            const trimmedLen = piece.trim().length;
+            totalChars += trimmedLen;
+            if (it.bold) boldChars += trimmedLen;
+
             if (prevEndX !== null) {
               const xGap = it.x - prevEndX;
-              if (xGap > Math.max(20, it.h * 1.9)) {
-                if (curCell.trim()) cells.push(curCell.trim());
-                curCell = piece;
+              if (xGap > Math.max(18, it.h * 1.75)) {
+                flushCell();
+                pushRun(piece, it.bold, it.italic);
+                curPlain = piece;
               } else {
-                curCell += (xGap > 1.5 && !curCell.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
+                const needSpace = xGap > 1.4 && !curPlain.endsWith(' ') && !piece.startsWith(' ');
+                if (needSpace) {
+                  pushRun(' ', it.bold, it.italic);
+                  curPlain += ' ';
+                }
+                pushRun(piece, it.bold, it.italic);
+                curPlain += piece;
               }
             } else {
-              curCell = piece;
+              pushRun(piece, it.bold, it.italic);
+              curPlain = piece;
             }
             const endX = it.x + (it.w || piece.length * (it.h * 0.48));
             prevEndX = endX;
             if (endX > maxEndX) maxEndX = endX;
           }
-          if (curCell.trim()) cells.push(curCell.trim());
+          flushCell();
           if (cells.length === 0) continue;
 
-          const joined = cells.join(' ').replace(/\s+/g, ' ').trim();
-          if (!joined) continue;
-          // Skip lone footer page number at very bottom
-          if (/^\d{1,4}$/.test(joined) && row.y < 68) continue;
+          const joinedPlain = cells.map((c) => c.plain).join(' ').replace(/\s+/g, ' ').trim();
+          const joinedHtml = cells.map((c) => c.html).join(' ').trim();
+          if (!joinedPlain) continue;
+          if (/^\d{1,4}$/.test(joinedPlain) && row.y < 68) continue;
 
           if (maxEndX > pageMaxEndX) pageMaxEndX = maxEndX;
+          const isAllBold = totalChars > 0 && (boldChars / totalChars) >= 0.72;
+          const isAllCaps = joinedPlain.length >= 4 && joinedPlain.length <= 72 && /[A-Z]/.test(joinedPlain) && joinedPlain === joinedPlain.toUpperCase();
+          const isLargeFont = row.h >= bodyH * 1.16;
+          const isHeading = cells.length === 1 && joinedPlain.length <= 84 && (
+            isLargeFont ||
+            isAllCaps ||
+            (isAllBold && !/[.!?।]$/.test(joinedPlain) && joinedPlain.length <= 64)
+          );
+
           lineObjs.push({
-            text: joined,
+            text: joinedPlain,
+            html: joinedHtml,
             cells,
             isTableRow: cells.length >= 2,
+            isHeading,
+            isLargeFont,
+            isAllBold,
             y: row.y,
             h: row.h,
             maxEndX
           });
         }
 
-        // Compute true single-line wrap spacing using 25th percentile + font height
         const gaps = [];
         for (let i = 1; i < lineObjs.length; i++) {
           const g = lineObjs[i - 1].y - lineObjs[i].y;
@@ -782,38 +960,43 @@
         gaps.sort((a, b) => a - b);
         const baseGap = gaps.length ? gaps[Math.floor(gaps.length * 0.25)] : 15;
 
-        // Build clean paragraphs AND real HTML <table> blocks with exact Y-coordinates!
-        let curPara = '';
+        let curParaPlain = '';
+        let curParaHtml = '';
         let curParaY = 0;
         let prevObj = null;
         let tableBuf = [];
         let tableY = 0;
 
         function flushPara() {
-          if (curPara.trim()) {
-            const clean = curPara.replace(/\s+/g, ' ').trim();
+          if (curParaPlain.trim()) {
+            const clean = curParaPlain.replace(/\s+/g, ' ').trim();
             totalExtractedChars += clean.length;
             pagePlain += clean + ' ';
-            flowItems.push({ y: curParaY, html: `<p class="gr-p" data-p="${pIdx++}">${escHtml(clean)}</p>` });
-            curPara = '';
+            flowItems.push({ y: curParaY, html: `<p class="gr-p" data-p="${pIdx++}">${curParaHtml.trim()}</p>` });
+            curParaPlain = '';
+            curParaHtml = '';
           }
         }
 
         function flushTable() {
           if (!tableBuf.length) return;
           if (tableBuf.length >= 2) {
-            const plainTbl = tableBuf.map((r) => r.join(' | ')).join(' ');
+            const plainTbl = tableBuf.map((r) => r.map((c) => c.plain).join(' | ')).join(' ');
             totalExtractedChars += plainTbl.length;
             pagePlain += plainTbl + ' ';
-            flowItems.push({ y: tableY, html: buildHtmlTable(tableBuf, true) });
+            const htmlRows = tableBuf.map((r) => r.map((c) => c.html));
+            flowItems.push({ y: tableY, html: buildHtmlTable(htmlRows, true, true) });
           } else {
-            const single = tableBuf[0].join('  —  ');
-            totalExtractedChars += single.length;
-            pagePlain += single + ' ';
-            flowItems.push({ y: tableY, html: `<p class="gr-p gr-table-row" data-p="${pIdx++}">${escHtml(single)}</p>` });
+            const singlePlain = tableBuf[0].map((c) => c.plain).join('  —  ');
+            const singleHtml = tableBuf[0].map((c) => c.html).join('  —  ');
+            totalExtractedChars += singlePlain.length;
+            pagePlain += singlePlain + ' ';
+            flowItems.push({ y: tableY, html: `<p class="gr-p gr-table-row" data-p="${pIdx++}">${singleHtml}</p>` });
           }
           tableBuf = [];
         }
+
+        const labelStartRe = /^(mistake|correction|example|examples|note|rule|tip|answer|question|subject|predicate|definition|summary|see table)\b[:\s-]?/i;
 
         for (const obj of lineObjs) {
           if (obj.isTableRow) {
@@ -826,44 +1009,65 @@
 
           flushTable();
 
-          if (!curPara) {
-            curPara = obj.text;
+          // Standalone Heading -> emit as <h3> or <h4> and never merge with body lines!
+          if (obj.isHeading) {
+            flushPara();
+            totalExtractedChars += obj.text.length;
+            pagePlain += obj.text + ' ';
+            const hTag = obj.isLargeFont ? 'h3' : 'h4';
+            flowItems.push({ y: obj.y, html: `<${hTag} class="gr-h" data-p="${pIdx++}">${obj.html}</${hTag}>` });
+            prevObj = obj;
+            continue;
+          }
+
+          // Decorative divider line (e.g. -o-o-o-o-o-)
+          if (/^[-–—oO0*•_=.\s]{5,}$/.test(obj.text)) {
+            flushPara();
+            flowItems.push({ y: obj.y, html: '<hr class="gr-hr" />' });
+            prevObj = obj;
+            continue;
+          }
+
+          if (!curParaPlain) {
+            curParaPlain = obj.text;
+            curParaHtml = obj.html;
             curParaY = obj.y;
             prevObj = obj;
             continue;
           }
 
           const yGap = prevObj ? (prevObj.y - obj.y) : baseGap;
-          const fontH = prevObj ? prevObj.h : 12;
-          const isBigGap = yGap > Math.max(baseGap * 1.30, fontH * 1.52);
+          const fontH = prevObj ? prevObj.h : bodyH;
+          const isBigGap = yGap > Math.max(baseGap * 1.28, fontH * 1.48);
           const isBullet = /^([*•\-–—]|\d+[.)])\s+/.test(obj.text);
-          const isDivider = /^[-–—oO0*•_=.\s]{5,}$/.test(obj.text) || (prevObj && /^[-–—oO0*•_=.\s]{5,}$/.test(prevObj.text));
-          const isShortEndedSentence = prevObj && /[.!?।:]$/.test(prevObj.text) && pageMaxEndX > 180 && prevObj.maxEndX < (pageMaxEndX - fontH * 4.5);
-          const prevWasHeading = prevObj && prevObj.text.length < 56 && !/[.!?।,:;]$/.test(prevObj.text) && (yGap > baseGap * 1.12 || prevObj.text === prevObj.text.toUpperCase());
+          const isLabelLine = labelStartRe.test(obj.text);
+          const isShortEndedSentence = prevObj && /[.!?।:]$/.test(prevObj.text) && pageMaxEndX > 180 && prevObj.maxEndX < (pageMaxEndX - fontH * 4.2);
           const hasImageBetween = prevObj && imgItems.some((im) => im.y < prevObj.y && im.y > obj.y);
 
-          if (isBigGap || isBullet || isDivider || isShortEndedSentence || prevWasHeading || hasImageBetween) {
+          if (isBigGap || isBullet || isLabelLine || isShortEndedSentence || hasImageBetween) {
             flushPara();
-            curPara = obj.text;
+            curParaPlain = obj.text;
+            curParaHtml = obj.html;
             curParaY = obj.y;
-          } else if (curPara.endsWith('-') && !curPara.endsWith(' -')) {
-            curPara = curPara.slice(0, -1) + obj.text;
+          } else if (curParaPlain.endsWith('-') && !curParaPlain.endsWith(' -')) {
+            curParaPlain = curParaPlain.slice(0, -1) + obj.text;
+            curParaHtml = curParaHtml.replace(/-$/, '') + obj.html;
           } else {
-            curPara += ' ' + obj.text;
+            curParaPlain += ' ' + obj.text;
+            curParaHtml += ' ' + obj.html;
           }
           prevObj = obj;
         }
         flushPara();
         flushTable();
 
-        // Sort combined paragraphs, HTML tables & cropped image tables strictly top-to-bottom!
         flowItems.sort((a, b) => b.y - a.y);
       } catch (_) {}
 
       chapters.push({
         title: `पान ${p}`,
         startPage: p,
-        html: flowItems.map((x) => x.html).join('\n') || `<p class="gr-p gr-muted-note">या पानावर स्कॅन केलेली प्रतिमा आहे. स्पष्ट पाहण्यासाठी वरून "मूळ पान (Canvas)" मोड निवडा.</p>`,
+        html: flowItems.map((x) => x.html).join('\n') || `<p class="gr-p gr-muted-note">या पानावर स्कॅन केलेली प्रतिमा आहे. स्पष्ट पाहण्यासाठी वरून "मूळ पान" मोड निवडा.</p>`,
         text: pagePlain.trim()
       });
     }

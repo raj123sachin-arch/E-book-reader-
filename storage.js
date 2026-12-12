@@ -29,7 +29,8 @@
     flipSoundVol: 0.35,       // 0.10..1.0
     flipVibrate: true,        // Gentle haptic tap
     brightnessSwipe: true,    // Strict vertical-only left-edge brightness swipe
-    pdfViewMode: 'reflow',    // 'reflow' | 'canvas'
+    pdfViewMode: 'canvas',    // 'canvas' (Original Book Page) | 'reflow'
+    pdfThemeFilter: true,     // Adapt original PDF colors for AMOLED/Warm/Sepia
     brightness: 100,          // 25..100
     focusMode: false,         // Soft top/bottom dimming spotlight
     rulerMode: false,         // Draggable translucent reading guide bar
@@ -212,6 +213,11 @@
       await openDB();
       await migrateV1ToV2IfNeeded();
       await this.getPrefs();
+      const pdfMig = await this.getMeta('pdf_canvas_default_v21');
+      if (!pdfMig) {
+        await this.savePrefs({ pdfViewMode: 'canvas', pdfThemeFilter: true });
+        await this.setMeta('pdf_canvas_default_v21', true);
+      }
     },
 
     // --- Preferences ---

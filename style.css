@@ -1808,3 +1808,124 @@ mark.gr-hl-pink   { background: rgba(246, 152, 188, 0.36); }
 }
 .as-lbl { font-size: 11.5px; color: #b7c0cf; }
 .as-slider { width: 100%; accent-color: var(--accent-solid); margin: 0; }
+
+
+/* ============================================================================
+   v2.1: ORIGINAL PDF INTERACTIVE TEXTLAYER, SMART THEME FILTERS & RICH EPUB
+   ============================================================================ */
+.reader-pdf-wrap {
+  padding: 16px 6px 96px !important;
+}
+.pdf-canvas-box {
+  position: relative;
+  display: inline-block;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #ffffff;
+}
+.reader-pane.pdf-themed[data-reader-theme="amoled"] .pdf-canvas-box {
+  background: #0d0f14;
+}
+.reader-pane.pdf-themed[data-reader-theme="amoled"] #reader-pdf-canvas {
+  filter: invert(0.92) hue-rotate(180deg) contrast(1.06);
+}
+.reader-pane.pdf-themed[data-reader-theme="warm"] .pdf-canvas-box {
+  background: #1c1610;
+}
+.reader-pane.pdf-themed[data-reader-theme="warm"] #reader-pdf-canvas {
+  filter: invert(0.88) sepia(0.24) hue-rotate(180deg) brightness(0.92);
+}
+.reader-pane.pdf-themed[data-reader-theme="sepia"] #reader-pdf-canvas {
+  filter: sepia(0.28) brightness(0.96) contrast(0.98);
+}
+
+/* Pinpoint Transparent PDF TextLayer (Enables Select, Copy, Tap-to-Translate & TTS on Original PDF!) */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  user-select: text;
+  -webkit-user-select: text;
+  z-index: 4;
+}
+.pdf-tl-span {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  transform-origin: 0 0;
+  cursor: text;
+  border-radius: 3px;
+}
+.pdf-tl-span::selection {
+  background: rgba(43, 103, 246, 0.36);
+  color: transparent;
+}
+.pdf-tl-span.gr-tts-active {
+  background: rgba(245, 197, 99, 0.38) !important;
+  box-shadow: 0 0 0 3px rgba(245, 197, 99, 0.25) !important;
+}
+
+/* Authentic Rich Book Formatting for EPUB & PDF Reflow */
+.gr-chapter-wrap strong,
+.gr-chapter-wrap b {
+  font-weight: 700;
+  color: inherit;
+}
+.gr-chapter-wrap em,
+.gr-chapter-wrap i {
+  font-style: italic;
+}
+.gr-chapter-wrap u {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
+}
+.gr-chapter-wrap .gr-center {
+  text-align: center !important;
+}
+.gr-list {
+  margin: 0.45em 0 1em;
+  padding-left: calc(var(--r-margin-x) + 22px) !important;
+  padding-right: var(--r-margin-x) !important;
+}
+.gr-list li {
+  margin-bottom: 0.42em;
+}
+.gr-hr {
+  border: none;
+  border-top: 1px solid var(--r-border);
+  margin: 1.1em var(--r-margin-x);
+  opacity: 0.7;
+}
+.gr-code {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(128, 128, 128, 0.16);
+}
+.gr-pre {
+  margin: 0.7em var(--r-margin-x) 1em;
+  padding: 10px 12px !important;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.12);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  line-height: 1.48;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+.gr-inline-img {
+  vertical-align: middle;
+  max-height: 1.4em;
+  border-radius: 3px;
+}
+.gr-h {
+  margin: 0.9em 0 0.45em;
+  line-height: 1.35;
+  font-weight: 700;
+}
+h3.gr-h { font-size: 1.22em; color: var(--accent); }
+h4.gr-h { font-size: 1.08em; }
