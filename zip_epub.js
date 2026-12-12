@@ -1,12 +1,16 @@
 /* ============================================================================
-   ग्रंथालय (Granthalay) — Complete EPUB, PDF & TXT Book Parser (zip_epub.js)
-   - EPUB: Uses bundled offline JSZip (./vendor/jszip.min.js) with automatic
-     native DecompressionStream('deflate-raw') fallback so EPUBs always open.
-   - PDF: Uses bundled offline PDF.js (./vendor/pdf.min.js) with CDN fallback.
-     Supports BOTH Crisp HiDPI Canvas pages AND Sharp Text Reflow extraction.
+   ग्रंथालय (Granthalay) — Complete EPUB, PDF & TXT Book Parser (zip_epub.js v1.3)
+   - EPUB: Bundled offline JSZip + native fallback + preserves real HTML tables & images.
+   - PDF: Bundled offline PDF.js — extracts:
+       1) Clean paragraphs (using 25th-percentile line gap + font-size + line-width)
+       2) Text-based tables -> real bordered HTML <table>
+       3) Embedded raster images / screenshot tables -> crisp cropped inline <img>
+          placed at exact original Y-position between paragraphs!
    - TXT/MD/HTML: Smart Marathi & English chapter detection + crisp cover gen.
    ============================================================================ */
 (function () {
+  const PDF_PARSER_VERSION = 3;
+
   function escHtml(s) {
     return String(s || '')
       .replace(/&/g, '&amp;')
@@ -72,11 +76,10 @@
     return _loadedScripts[key];
   }
 
-  // --- Built-in Native ZIP Reader Fallback (STORED + deflate-raw via DecompressionStream) ---
+  // --- Built-in Native ZIP Reader Fallback ---
   async function readZipNativeFallback(arrayBuffer) {
     const dv = new DataView(arrayBuffer);
     const bytes = new Uint8Array(arrayBuffer);
-    // Locate End of Central Directory (0x06054b50)
     let eocd = -1;
     const minOff = Math.max(0, bytes.length - 65557);
     for (let i = bytes.length - 22; i >= minOff; i--) {
@@ -112,7 +115,7 @@
       if (e.method === 0) return raw;
       if (e.method === 8) {
         if (typeof DecompressionStream === 'undefined') {
-          throw new Error('या ब्राउझरमध्ये EPUB डीकंप्रेशन सपोर्ट उपलब्ध नाही. कृपया इंटरनेट जोडून किंवा APK मध्ये उघडा.');
+          throw new Error('या ब्राउझरमध्ये EPUB डीकंप्रेशन सपोर्ट उपलब्ध नाही. कृपया APK मध्ये उघडा.');
         }
         const ds = new DecompressionStream('deflate-raw');
         const writer = ds.writable.getWriter();
@@ -188,7 +191,6 @@
     const cleanAuthor = String(author || 'ग्रंथालय').slice(0, 28);
     const badge = String(format || 'BOOK').toUpperCase();
 
-    // Word wrap title into up to 3 lines
     const words = cleanTitle.split(/\s+/);
     const lines = [];
     let cur = '';
@@ -226,7 +228,31 @@
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
 
-  // --- Clean XHTML / HTML Chapter into Safe Structured Paragraphs ---
+  // --- Render Clean Bordered HTML Table from 2D Row Array ---
+  function buildHtmlTable(rowsArray, firstRowHeader) {
+    if (!rowsArray || !rowsArray.length) return '';
+    const maxCols = Math.max(...rowsArray.map((r) => r.length));
+    const renderRow = (cells, isHead) => {
+      const tag = isHead ? 'th' : 'td';
+      const padded = cells.slice();
+      while (padded.length < maxCols) padded.push('');
+      return '<tr>' + padded.map((c) => `<${tag}>${escHtml(c)}</${tag}>`).join('') + '</tr>';
+    };
+    let html = '<div class="gr-table-wrap"><table class="gr-table">';
+    if (firstRowHeader && rowsArray.length > 1) {
+      html += '<thead>' + renderRow(rowsArray[0], true) + '</thead><tbody>';
+      for (let i = 1; i < rowsArray.length; i++) html += renderRow(rowsArray[i], false);
+      html += '</tbody>';
+    } else {
+      html += '<tbody>';
+      for (let i = 0; i < rowsArray.length; i++) html += renderRow(rowsArray[i], false);
+      html += '</tbody>';
+    }
+    html += '</table></div>';
+    return html;
+  }
+
+  // --- Clean XHTML / HTML Chapter into Safe Structured Paragraphs & Tables ---
   async function sanitizeChapterHtml(rawXhtml, chapterPath, zip) {
     const parser = new DOMParser();
     let doc = parser.parseFromString(rawXhtml, 'application/xhtml+xml');
@@ -236,10 +262,8 @@
     const body = doc.body || doc.documentElement;
     if (!body) return { html: '', text: '', detectedTitle: '' };
 
-    // Remove unsafe or layout-breaking tags
     body.querySelectorAll('script, style, link, meta, iframe, object, embed, form, nav').forEach((n) => n.remove());
 
-    // Resolve embedded EPUB images to inline base64 dataURLs
     const imgs = Array.from(body.querySelectorAll('img, image'));
     for (const img of imgs) {
       const src = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
@@ -263,7 +287,6 @@
       }
     }
 
-    // Extract clean semantic blocks
     const blocks = [];
     let detectedTitle = '';
     let pCounter = 0;
@@ -285,6 +308,21 @@
           if (src) blocks.push(`<figure class="gr-fig"><img class="gr-book-img" src="${src}" alt="" /></figure>`);
           continue;
         }
+        if (tag === 'table') {
+          const trs = Array.from(node.querySelectorAll('tr'));
+          const tableRows = [];
+          let hasTh = false;
+          for (const tr of trs) {
+            const cells = Array.from(tr.children).filter((c) => c.tagName && /^(td|th)$/i.test(c.tagName));
+            if (cells.some((c) => c.tagName.toLowerCase() === 'th')) hasTh = true;
+            const rowVals = cells.map((c) => c.textContent.replace(/\s+/g, ' ').trim());
+            if (rowVals.some(Boolean)) tableRows.push(rowVals);
+          }
+          if (tableRows.length) {
+            blocks.push(buildHtmlTable(tableRows, hasTh));
+          }
+          continue;
+        }
         if (['h1', 'h2', 'h3', 'h4'].includes(tag)) {
           const txt = node.textContent.replace(/\s+/g, ' ').trim();
           if (txt) {
@@ -294,7 +332,6 @@
           continue;
         }
         if (['p', 'blockquote', 'li', 'pre'].includes(tag)) {
-          // Check if paragraph contains an image
           const innerImg = node.querySelector('img');
           if (innerImg && innerImg.getAttribute('src')) {
             blocks.push(`<figure class="gr-fig"><img class="gr-book-img" src="${innerImg.getAttribute('src')}" alt="" /></figure>`);
@@ -307,9 +344,9 @@
           }
           continue;
         }
-        if (['div', 'section', 'article', 'main', 'header', 'aside', 'ul', 'ol', 'figure', 'svg', 'table', 'tbody', 'tr', 'td'].includes(tag)) {
+        if (['div', 'section', 'article', 'main', 'header', 'aside', 'ul', 'ol', 'figure', 'svg'].includes(tag)) {
           const hasBlockChild = Array.from(node.children).some((c) =>
-            ['p', 'div', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'ul', 'ol', 'li', 'blockquote', 'img', 'figure', 'table', 'tr'].includes(c.tagName.toLowerCase())
+            ['p', 'div', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'ul', 'ol', 'li', 'blockquote', 'img', 'figure', 'table'].includes(c.tagName.toLowerCase())
           );
           if (hasBlockChild) {
             walkBlocks(node);
@@ -336,7 +373,6 @@
     const buf = await file.arrayBuffer();
     const zip = await openZip(buf);
 
-    // 1. Read META-INF/container.xml
     const containerXml = await zip.text('META-INF/container.xml');
     if (!containerXml) throw new Error('ही वैध EPUB फाईल दिसत नाही (container.xml गहाळ).');
     const dp = new DOMParser();
@@ -345,7 +381,6 @@
     const opfPath = rootfile ? rootfile.getAttribute('full-path') : '';
     if (!opfPath) throw new Error('EPUB OPF मार्ग सापडला नाही.');
 
-    // 2. Parse OPF metadata, manifest & spine
     const opfXml = await zip.text(opfPath);
     if (!opfXml) throw new Error('EPUB OPF फाईल वाचता आली नाही.');
     const oDoc = dp.parseFromString(opfXml, 'application/xml');
@@ -359,9 +394,8 @@
     let coverHref = '';
     let ncxHref = '';
     let navHref = '';
-
-    // Check meta name="cover"
     let coverId = '';
+
     oDoc.querySelectorAll('meta').forEach((m) => {
       if ((m.getAttribute('name') || '').toLowerCase() === 'cover') {
         coverId = m.getAttribute('content') || '';
@@ -385,7 +419,6 @@
       }
     });
 
-    // Extract cover image if found
     let cover = '';
     if (coverHref) {
       try {
@@ -396,7 +429,6 @@
       } catch (_) {}
     }
 
-    // Extract TOC labels (EPUB3 nav or EPUB2 NCX)
     const tocMap = {};
     if (navHref) {
       try {
@@ -426,7 +458,6 @@
       } catch (_) {}
     }
 
-    // 3. Read spine chapters in order
     const spineItems = Array.from(oDoc.querySelectorAll('spine > itemref'));
     const chapters = [];
     for (let i = 0; i < spineItems.length; i++) {
@@ -480,28 +511,154 @@
     return window.pdfjsLib;
   }
 
-  // --- PDF Parser (Extracts Cover + Reflow Text + Keeps Binary for Sharp Canvas Mode) ---
-  async function parsePdf(file, onStatus) {
-    if (onStatus) onStatus('PDF इंजिन सुरू करत आहे...');
-    const pdfjsLib = await ensurePdfJs();
-    const buf = await file.arrayBuffer();
-    const copyForStorage = buf.slice(0);
+  // --- 2D Affine Matrix Multiply for PDF CTM Tracking ---
+  function matMul(m1, m2) {
+    return [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
+  }
 
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+  function applyMat(m, x, y) {
+    return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  }
+
+  // --- Extract Embedded Images / Screenshot Tables from a PDF Page ---
+  async function extractPdfPageImages(page, pdfjsLib) {
+    try {
+      const OPS = pdfjsLib.OPS || {};
+      const opList = await page.getOperatorList();
+      if (!opList || !opList.fnArray || !opList.fnArray.length) return [];
+
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const pageW = baseVp.width;
+      const pageH = baseVp.height;
+
+      const imgOps = new Set([
+        OPS.paintImageXObject,
+        OPS.paintJpegXObject,
+        OPS.paintInlineImageXObject,
+        OPS.paintImageXObjectRepeat,
+        OPS.paintImageMaskXObject
+      ].filter((x) => typeof x === 'number'));
+
+      let ctm = [1, 0, 0, 1, 0, 0];
+      const stack = [];
+      const rawBoxes = [];
+
+      for (let i = 0; i < opList.fnArray.length; i++) {
+        const fn = opList.fnArray[i];
+        const args = opList.argsArray[i];
+        if (fn === OPS.save) {
+          stack.push(ctm.slice());
+        } else if (fn === OPS.restore) {
+          if (stack.length) ctm = stack.pop();
+        } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+          ctm = matMul(ctm, args);
+        } else if (fn === OPS.paintFormXObjectBegin) {
+          stack.push(ctm.slice());
+          if (Array.isArray(args) && Array.isArray(args[0]) && args[0].length >= 6) {
+            ctm = matMul(ctm, args[0]);
+          }
+        } else if (fn === OPS.paintFormXObjectEnd) {
+          if (stack.length) ctm = stack.pop();
+        } else if (imgOps.has(fn)) {
+          const pts = [
+            applyMat(ctm, 0, 0),
+            applyMat(ctm, 1, 0),
+            applyMat(ctm, 1, 1),
+            applyMat(ctm, 0, 1)
+          ];
+          const xs = pts.map((p) => p[0]);
+          const ys = pts.map((p) => p[1]);
+          const minX = Math.min(...xs), maxX = Math.max(...xs);
+          const minY = Math.min(...ys), maxY = Math.max(...ys);
+          const w = maxX - minX;
+          const h = maxY - minY;
+          // Keep real tables/diagrams/photos; ignore 1px lines/tiny bullets and full-page scans
+          if (w >= 42 && h >= 18 && !(w > pageW * 0.94 && h > pageH * 0.94)) {
+            rawBoxes.push({ minX, minY, maxX, maxY, w, h });
+          }
+        }
+      }
+
+      if (!rawBoxes.length) return [];
+
+      // Merge overlapping / tiled image chunks into single clean bounding boxes
+      const merged = [];
+      for (const b of rawBoxes) {
+        let joined = false;
+        for (const m of merged) {
+          const ox = Math.max(0, Math.min(m.maxX, b.maxX) - Math.max(m.minX, b.minX));
+          const oy = Math.max(0, Math.min(m.maxY, b.maxY) - Math.max(m.minY, b.minY));
+          if (ox > 0 && oy > 0) {
+            m.minX = Math.min(m.minX, b.minX);
+            m.minY = Math.min(m.minY, b.minY);
+            m.maxX = Math.max(m.maxX, b.maxX);
+            m.maxY = Math.max(m.maxY, b.maxY);
+            joined = true;
+            break;
+          }
+        }
+        if (!joined) merged.push(Object.assign({}, b));
+      }
+
+      // Render page ONCE at crisp 1.65x scale to crop each embedded table/image cleanly
+      const renderScale = 1.65;
+      const vp = page.getViewport({ scale: renderScale });
+      const cvs = document.createElement('canvas');
+      cvs.width = Math.max(1, Math.round(vp.width));
+      cvs.height = Math.max(1, Math.round(vp.height));
+      const ctx = cvs.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, cvs.width, cvs.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      const out = [];
+      for (const box of merged.slice(0, 6)) {
+        const vr = vp.convertToViewportRectangle([box.minX, box.minY, box.maxX, box.maxY]);
+        const sx = Math.max(0, Math.floor(Math.min(vr[0], vr[2])) - 5);
+        const sy = Math.max(0, Math.floor(Math.min(vr[1], vr[3])) - 5);
+        const ex = Math.min(cvs.width, Math.ceil(Math.max(vr[0], vr[2])) + 5);
+        const ey = Math.min(cvs.height, Math.ceil(Math.max(vr[1], vr[3])) + 5);
+        const sw = ex - sx;
+        const sh = ey - sy;
+        if (sw < 40 || sh < 20) continue;
+
+        const crop = document.createElement('canvas');
+        crop.width = sw;
+        crop.height = sh;
+        crop.getContext('2d').drawImage(cvs, sx, sy, sw, sh, 0, 0, sw, sh);
+        const dataUrl = crop.toDataURL('image/jpeg', 0.88);
+        out.push({ type: 'image', y: box.maxY, src: dataUrl });
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // --- Shared PDF Binary Extraction Engine (used by initial import AND auto-upgrade!) ---
+  async function extractPdfChaptersFromBuffer(arrayBuffer, onStatus) {
+    const pdfjsLib = await ensurePdfJs();
+    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
     const pdf = await loadingTask.promise;
     const numPages = pdf.numPages;
 
-    let title = file.name.replace(/\.pdf$/i, '');
-    let author = 'PDF दस्तऐवज';
+    let metaTitle = '';
+    let metaAuthor = '';
     try {
       const meta = await pdf.getMetadata();
       if (meta && meta.info) {
-        if (meta.info.Title && meta.info.Title.trim()) title = meta.info.Title.trim();
-        if (meta.info.Author && meta.info.Author.trim()) author = meta.info.Author.trim();
+        if (meta.info.Title && meta.info.Title.trim()) metaTitle = meta.info.Title.trim();
+        if (meta.info.Author && meta.info.Author.trim()) metaAuthor = meta.info.Author.trim();
       }
     } catch (_) {}
 
-    // Render Page 1 Cover Thumbnail
     let cover = '';
     try {
       const p1 = await pdf.getPage(1);
@@ -512,27 +669,36 @@
       const scale = cvs.width / vp.width;
       await p1.render({ canvasContext: cvs.getContext('2d'), viewport: p1.getViewport({ scale: 0.7 * scale }) }).promise;
       cover = cvs.toDataURL('image/jpeg', 0.82);
-    } catch (_) {
-      cover = generateCoverDataUrl(title, author, 'PDF');
-    }
+    } catch (_) {}
 
-    // Extract text per page (1 PDF page = 1 exact chapter so slider & page count match 100%!)
     const chapters = [];
     let totalExtractedChars = 0;
 
     for (let p = 1; p <= numPages; p++) {
-      if (onStatus && (p === 1 || p % 5 === 0 || p === numPages)) {
-        onStatus(`PDF मजकूर तयार करत आहे... (पान ${p}/${numPages})`);
+      if (onStatus && (p === 1 || p % 4 === 0 || p === numPages)) {
+        onStatus(`PDF पान, टेबल व फोटो तयार करत आहे... (${p}/${numPages})`);
       }
-      const pBlocks = [];
-      let pIdx = 0;
+
+      const flowItems = []; // { y, html }
       let pagePlain = '';
+      let pIdx = 0;
 
       try {
         const page = await pdf.getPage(p);
-        const tc = await page.getTextContent();
+        const [tc, imgItems] = await Promise.all([
+          page.getTextContent(),
+          extractPdfPageImages(page, pdfjsLib)
+        ]);
 
-        // Group text items by visual Y-row (sorted top-to-bottom, left-to-right)
+        // 1. Add extracted embedded table/diagram images into Y-sorted flow
+        for (const im of imgItems) {
+          flowItems.push({
+            y: im.y,
+            html: `<figure class="gr-fig gr-pdf-img-fig"><img class="gr-book-img" src="${im.src}" alt="टेबल / प्रतिमा" /></figure>`
+          });
+        }
+
+        // 2. Group text items by visual Y-row
         const rawItems = (tc.items || [])
           .filter((it) => it && typeof it.str === 'string' && it.str.length > 0)
           .map((it) => ({
@@ -543,7 +709,6 @@
             w: Number(it.width) || 0
           }));
 
-        // Build visual rows (tolerance 4px vertically)
         const rows = [];
         for (const it of rawItems) {
           let row = null;
@@ -560,79 +725,127 @@
           row.items.push(it);
         }
 
-        // Sort rows top-to-bottom (higher Y first in PDF coordinates)
         rows.sort((a, b) => b.y - a.y);
 
         const lineObjs = [];
+        let pageMaxEndX = 0;
+
         for (const row of rows) {
           row.items.sort((a, b) => a.x - b.x);
-          let txt = '';
+          const cells = [];
+          let curCell = '';
           let prevEndX = null;
-          let wideGaps = 0;
+          let maxEndX = 0;
+
           for (const it of row.items) {
             const piece = it.str;
             if (prevEndX !== null) {
               const xGap = it.x - prevEndX;
-              if (xGap > Math.max(22, it.h * 2.1)) {
-                txt += '  |  ';
-                wideGaps++;
-              } else if (xGap > 1.5 && !txt.endsWith(' ') && !piece.startsWith(' ')) {
-                txt += ' ';
+              if (xGap > Math.max(20, it.h * 1.9)) {
+                if (curCell.trim()) cells.push(curCell.trim());
+                curCell = piece;
+              } else {
+                curCell += (xGap > 1.5 && !curCell.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
               }
+            } else {
+              curCell = piece;
             }
-            txt += piece;
-            prevEndX = it.x + (it.w || piece.length * (it.h * 0.48));
+            const endX = it.x + (it.w || piece.length * (it.h * 0.48));
+            prevEndX = endX;
+            if (endX > maxEndX) maxEndX = endX;
           }
-          const cleanLine = txt.replace(/[ \t]{2,}/g, (m) => m.includes('|') ? m : ' ').trim();
-          if (!cleanLine) continue;
-          // Skip lone page number footer if it's just digits matching page number at very bottom
-          if (/^\d{1,4}$/.test(cleanLine) && row.y < 68) continue;
-          lineObjs.push({ text: cleanLine, y: row.y, h: row.h, isTableRow: wideGaps > 0 });
+          if (curCell.trim()) cells.push(curCell.trim());
+          if (cells.length === 0) continue;
+
+          const joined = cells.join(' ').replace(/\s+/g, ' ').trim();
+          if (!joined) continue;
+          // Skip lone footer page number at very bottom
+          if (/^\d{1,4}$/.test(joined) && row.y < 68) continue;
+
+          if (maxEndX > pageMaxEndX) pageMaxEndX = maxEndX;
+          lineObjs.push({
+            text: joined,
+            cells,
+            isTableRow: cells.length >= 2,
+            y: row.y,
+            h: row.h,
+            maxEndX
+          });
         }
 
-        // Calculate median vertical line spacing on this page
+        // Compute true single-line wrap spacing using 25th percentile + font height
         const gaps = [];
         for (let i = 1; i < lineObjs.length; i++) {
           const g = lineObjs[i - 1].y - lineObjs[i].y;
-          if (g > 4 && g < 60) gaps.push(g);
+          if (g > 4 && g < 48) gaps.push(g);
         }
         gaps.sort((a, b) => a - b);
-        const medGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 16;
+        const baseGap = gaps.length ? gaps[Math.floor(gaps.length * 0.25)] : 15;
 
-        // Merge wrapped lines into proper paragraphs using REAL vertical spacing (never cutting short ending lines!)
-        const blocks = [];
+        // Build clean paragraphs AND real HTML <table> blocks with exact Y-coordinates!
         let curPara = '';
+        let curParaY = 0;
         let prevObj = null;
+        let tableBuf = [];
+        let tableY = 0;
 
-        function pushPara() {
+        function flushPara() {
           if (curPara.trim()) {
-            blocks.push({ type: 'p', text: curPara.replace(/\s+/g, ' ').trim() });
+            const clean = curPara.replace(/\s+/g, ' ').trim();
+            totalExtractedChars += clean.length;
+            pagePlain += clean + ' ';
+            flowItems.push({ y: curParaY, html: `<p class="gr-p" data-p="${pIdx++}">${escHtml(clean)}</p>` });
             curPara = '';
           }
         }
 
+        function flushTable() {
+          if (!tableBuf.length) return;
+          if (tableBuf.length >= 2) {
+            const plainTbl = tableBuf.map((r) => r.join(' | ')).join(' ');
+            totalExtractedChars += plainTbl.length;
+            pagePlain += plainTbl + ' ';
+            flowItems.push({ y: tableY, html: buildHtmlTable(tableBuf, true) });
+          } else {
+            const single = tableBuf[0].join('  —  ');
+            totalExtractedChars += single.length;
+            pagePlain += single + ' ';
+            flowItems.push({ y: tableY, html: `<p class="gr-p gr-table-row" data-p="${pIdx++}">${escHtml(single)}</p>` });
+          }
+          tableBuf = [];
+        }
+
         for (const obj of lineObjs) {
           if (obj.isTableRow) {
-            pushPara();
-            blocks.push({ type: 'table', text: obj.text });
+            flushPara();
+            if (!tableBuf.length) tableY = obj.y;
+            tableBuf.push(obj.cells);
             prevObj = obj;
             continue;
           }
+
+          flushTable();
 
           if (!curPara) {
             curPara = obj.text;
+            curParaY = obj.y;
             prevObj = obj;
             continue;
           }
 
-          const yGap = prevObj ? (prevObj.y - obj.y) : medGap;
+          const yGap = prevObj ? (prevObj.y - obj.y) : baseGap;
+          const fontH = prevObj ? prevObj.h : 12;
+          const isBigGap = yGap > Math.max(baseGap * 1.30, fontH * 1.52);
           const isBullet = /^([*•\-–—]|\d+[.)])\s+/.test(obj.text);
-          const isBigGap = yGap > medGap * 1.38;
-          const prevWasHeading = prevObj && prevObj.text.length < 52 && !/[.!?।,:;]$/.test(prevObj.text) && yGap > medGap * 1.15;
+          const isDivider = /^[-–—oO0*•_=.\s]{5,}$/.test(obj.text) || (prevObj && /^[-–—oO0*•_=.\s]{5,}$/.test(prevObj.text));
+          const isShortEndedSentence = prevObj && /[.!?।:]$/.test(prevObj.text) && pageMaxEndX > 180 && prevObj.maxEndX < (pageMaxEndX - fontH * 4.5);
+          const prevWasHeading = prevObj && prevObj.text.length < 56 && !/[.!?।,:;]$/.test(prevObj.text) && (yGap > baseGap * 1.12 || prevObj.text === prevObj.text.toUpperCase());
+          const hasImageBetween = prevObj && imgItems.some((im) => im.y < prevObj.y && im.y > obj.y);
 
-          if (isBullet || isBigGap || prevWasHeading) {
-            pushPara();
+          if (isBigGap || isBullet || isDivider || isShortEndedSentence || prevWasHeading || hasImageBetween) {
+            flushPara();
             curPara = obj.text;
+            curParaY = obj.y;
           } else if (curPara.endsWith('-') && !curPara.endsWith(' -')) {
             curPara = curPara.slice(0, -1) + obj.text;
           } else {
@@ -640,23 +853,17 @@
           }
           prevObj = obj;
         }
-        pushPara();
+        flushPara();
+        flushTable();
 
-        for (const blk of blocks) {
-          totalExtractedChars += blk.text.length;
-          pagePlain += blk.text + ' ';
-          if (blk.type === 'table') {
-            pBlocks.push(`<p class="gr-p gr-table-row" data-p="${pIdx++}">${escHtml(blk.text)}</p>`);
-          } else {
-            pBlocks.push(`<p class="gr-p" data-p="${pIdx++}">${escHtml(blk.text)}</p>`);
-          }
-        }
+        // Sort combined paragraphs, HTML tables & cropped image tables strictly top-to-bottom!
+        flowItems.sort((a, b) => b.y - a.y);
       } catch (_) {}
 
       chapters.push({
         title: `पान ${p}`,
         startPage: p,
-        html: pBlocks.join('\n') || `<p class="gr-p gr-muted-note">या पानावर स्कॅन केलेली प्रतिमा आहे. स्पष्ट पाहण्यासाठी वरून "मूळ पान (Canvas)" मोड निवडा.</p>`,
+        html: flowItems.map((x) => x.html).join('\n') || `<p class="gr-p gr-muted-note">या पानावर स्कॅन केलेली प्रतिमा आहे. स्पष्ट पाहण्यासाठी वरून "मूळ पान (Canvas)" मोड निवडा.</p>`,
         text: pagePlain.trim()
       });
     }
@@ -665,16 +872,41 @@
     const isScannedPdf = avgChars < 28;
 
     return {
+      metaTitle,
+      metaAuthor,
+      cover,
+      chapters,
+      totalPages: numPages,
+      isScannedPdf,
+      parserVersion: PDF_PARSER_VERSION
+    };
+  }
+
+  async function parsePdf(file, onStatus) {
+    if (onStatus) onStatus('PDF इंजिन सुरू करत आहे...');
+    const buf = await file.arrayBuffer();
+    const copyForStorage = buf.slice(0);
+    const extracted = await extractPdfChaptersFromBuffer(buf, onStatus);
+    const title = extracted.metaTitle || file.name.replace(/\.pdf$/i, '');
+    const author = extracted.metaAuthor || 'PDF दस्तऐवज';
+    const cover = extracted.cover || generateCoverDataUrl(title, author, 'PDF');
+
+    return {
       title,
       author,
       format: 'pdf',
       cover,
       size: file.size || copyForStorage.byteLength,
-      chapters,
+      chapters: extracted.chapters,
       pdfData: copyForStorage,
-      totalPages: numPages,
-      isScannedPdf
+      totalPages: extracted.totalPages,
+      isScannedPdf: extracted.isScannedPdf,
+      parserVersion: extracted.parserVersion
     };
+  }
+
+  async function reparsePdfBuffer(arrayBuffer, onStatus) {
+    return extractPdfChaptersFromBuffer(arrayBuffer.slice(0), onStatus);
   }
 
   // --- TXT / MD / HTML Parser ---
@@ -745,9 +977,11 @@
   }
 
   window.BookParser = {
+    PDF_PARSER_VERSION,
     escHtml,
     generateCoverDataUrl,
     ensurePdfJs,
+    reparsePdfBuffer,
     async parseFile(file, onStatus) {
       const name = String(file.name || '').toLowerCase();
       if (name.endsWith('.epub')) return parseEpub(file, onStatus);
